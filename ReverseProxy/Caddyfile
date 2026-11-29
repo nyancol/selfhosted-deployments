@@ -108,3 +108,21 @@
         header_up X-Forwarded-Host {host}
     }
 }
+
+# SANTA STAGING DEPLOYMENT
+:8094 {
+    encode zstd gzip
+    reverse_proxy santa-staging:3000 {
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host {host}
+    }
+}
+
+# SANTA DEPLOYMENT
+:8095 {
+    encode zstd gzip
+    reverse_proxy santa:3000 {
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host {host}
+    }
+}
