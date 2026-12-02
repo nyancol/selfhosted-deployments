@@ -88,12 +88,6 @@
     }
 }
 
-# OPENCODE DEPLOYMENT
-:8089 {
-    encode zstd gzip
-    reverse_proxy host.docker.internal:4098
-}
-
 # LGTM DEPLOYMENT
 :8091 {
     encode zstd gzip
