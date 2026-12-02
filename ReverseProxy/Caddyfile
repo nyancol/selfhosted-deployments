@@ -79,6 +79,15 @@
     }
 }
 
+# BRICK-STAGING TRACKER DEVELOPMENT
+:8089 {
+    encode zstd gzip
+    reverse_proxy brick-tracker-preprod:5000 {
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host {host}
+    }
+}
+
 # OPENCODE DEPLOYMENT
 :8089 {
     encode zstd gzip
