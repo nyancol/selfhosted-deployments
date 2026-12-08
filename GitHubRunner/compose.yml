@@ -1,0 +1,80 @@
+services:
+  runner-places:
+    image: myoung34/github-runner:latest
+    container_name: github-runner-places
+    restart: unless-stopped
+    networks:
+      - default
+      - openbao_default
+    env_file:
+      - .env
+    environment:
+      - REPO_URL=https://github.com/nyancol/1001-restaurants
+      - RUNNER_NAME=selfhosted-runner
+      - BAO_ADDR=http://openbao:8200
+      - RUNNER_WORKDIR=/tmp/_work_places
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # REQUIRED for `container:` jobs. Job containers are created by the
+      # HOST daemon (docker.sock), which resolves `-v` sources on the HOST.
+      # Every path the runner mounts into job containers (workdir, node
+      # runtime /__e, toolcache /__t) must therefore exist on the host at
+      # the exact same path as inside this container. A named volume breaks
+      # this (runner sees the volume, siblings see a different host dir).
+      - /tmp/_work_places:/tmp/_work_places
+      - /actions-runner/externals:/actions-runner/externals
+      - /opt/hostedtoolcache:/opt/hostedtoolcache
+  runner-secret-santa:
+    image: myoung34/github-runner:latest
+    container_name: github-runner-secret-santa
+    restart: unless-stopped
+    networks:
+      - default
+      - openbao_default
+    env_file:
+      - .env
+    environment:
+      - REPO_URL=https://github.com/nyancol/secret-santa
+      - RUNNER_NAME=selfhosted-runner
+      - BAO_ADDR=http://openbao:8200
+      - RUNNER_WORKDIR=/tmp/_work_secret_santa
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # REQUIRED for `container:` jobs. Job containers are created by the
+      # HOST daemon (docker.sock), which resolves `-v` sources on the HOST.
+      # Every path the runner mounts into job containers (workdir, node
+      # runtime /__e, toolcache /__t) must therefore exist on the host at
+      # the exact same path as inside this container. A named volume breaks
+      # this (runner sees the volume, siblings see a different host dir).
+      - /tmp/_work_secret_santa:/tmp/_work_secret_santa
+      - /actions-runner/externals:/actions-runner/externals
+      - /opt/hostedtoolcache:/opt/hostedtoolcache
+  runner-brick:
+    image: myoung34/github-runner:latest
+    container_name: github-runner-brick
+    restart: unless-stopped
+    networks:
+      - default
+      - openbao_default
+    env_file:
+      - .env
+    environment:
+      - REPO_URL=https://github.com/nyancol/Brick-Master-Tracker
+      - RUNNER_NAME=selfhosted-runner
+      - BAO_ADDR=http://openbao:8200
+      - RUNNER_WORKDIR=/tmp/_work_brick
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # REQUIRED for `container:` jobs. Job containers are created by the
+      # HOST daemon (docker.sock), which resolves `-v` sources on the HOST.
+      # Every path the runner mounts into job containers (workdir, node
+      # runtime /__e, toolcache /__t) must therefore exist on the host at
+      # the exact same path as inside this container. A named volume breaks
+      # this (runner sees the volume, siblings see a different host dir).
+      - /tmp/_work_brick:/tmp/_work_brick
+      - /actions-runner/externals:/actions-runner/externals
+      - /opt/hostedtoolcache:/opt/hostedtoolcache
+
+networks:
+  openbao_default:
+    external: true
