@@ -1,3 +1,8 @@
+---
+name: arcane
+description: Manage the owner's Arcane homelab instance through its API (OpenBao credentials, gitops syncs, project redeploys) and the selfhosted-deployments app maintenance workflow. Load for any Arcane, gitops sync, redeploy, or homelab app version task.
+---
+
 # Arcane
 
 Manage my owner's Arcane homelab instance through its API.
