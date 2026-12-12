@@ -32,15 +32,23 @@ services:
       - ./cloudflared:/etc/cloudflared
 
   pocket-id:
-    image: ghcr.io/pocket-id/pocket-id:v2.19.3
+    image: ghcr.io/pocket-id/pocket-id:v3.0.0
     restart: unless-stopped
     env_file: .env
+    # v3 runs as 65532 by default and no longer chowns the data folder; keep
+    # the old v2 owner (PUID:PGID 1000:1000) so the existing host path keeps
+    # working. To use the hardened default instead, drop this line and run
+    # `sudo chown -R 65532:65532 ${POCKET_ID_DATA}/data` on the host.
+    user: "1000:1000"
     networks:
       - caddy_public
     ports:
       - 1411:1411
     volumes:
       - "${POCKET_ID_DATA}/data:/app/data"
+      # v3 keeps the GeoLite db and default profile pictures in a new cache
+      # folder; it does not need to be backed up.
+      - "pocket-id-cache:/app/cache"
     # Optional healthcheck
     healthcheck:
       test: [ "CMD", "/app/pocket-id", "healthcheck" ]
@@ -53,3 +61,6 @@ networks:
   caddy_public:
     driver: bridge
     name: "caddy_public"
+
+volumes:
+  pocket-id-cache:
