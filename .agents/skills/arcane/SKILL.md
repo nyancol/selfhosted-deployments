@@ -71,7 +71,7 @@ My owner asks for app updates by name ("bump Immich", "update VaultWarden"). Rep
 Repo layout (each folder ≈ one Arcane gitops sync / project of the same name): ActualBudget, Arcane, Backups, Boxlite, Dawarich, Development, GitHubRunner, Hermes, HomePage, Hypermind, Immich, JobScheduler, Metabase, OpenBao, ReverseProxy (caddy + cloudflared + pocket-id in one compose), VaultWarden, Wishlist. Each has `compose.yaml` (or `docker-compose.yml`) + `.env` (never committed with secrets).
 
 Worker spec must include:
-1. Check the upstream release notes for breaking changes (especially Immich — database / vector-pg / machine-learning images must move together; VaultWarden; pocket-id v2 tags).
+1. Release-notes brief (required, part of every report): read the currently pinned version from the compose file, then fetch the upstream releases covering current → target via the GitHub Releases API (`https://api.github.com/repos/<owner>/<repo>/releases`, walk pages/tags as needed) plus any upgrade/migration guide the release notes link. Write a short brief: versions covered, highlights, and every breaking change or migration step (renamed/removed env vars, DB migrations, dropped image tags, one-way upgrades with no rollback). Call out major-version jumps explicitly and whether the current tag floats across the jump (e.g. Pocket-ID `v2` vs `latest`, Immich `${IMMICH_VERSION:-release}`). The brief goes in the worker report so the owner sees what's changing before the deploy finishes.
 2. Pin versions, don't use floating tags in prod: bump the explicit tag (e.g. `vaultwarden/server:latest` → pinned release; `ghcr.io/pocket-id/pocket-id:v2` → `v2.x.y` if a patch exists), keep any `@sha256:` digests in step with the new tag.
 3. Compose best practices: `restart: unless-stopped` (or `always` where already used — don't flip existing policy), keep `container_name`, keep `env_file: .env` + `${VAR}` interpolation (no hardcoded secrets), keep `healthcheck` blocks, keep the shared `caddy_public` external network and per-app internal networks, keep named volumes. Validate with `docker compose config` before pushing.
 4. Push on `main` for small version bumps (branch + PR only if my owner asks for review).
@@ -87,7 +87,7 @@ curl -sS -X POST -H "X-API-Key: $API_KEY" \
 # 3. Verify: GET .../projects/<projectId>/runtime → status/health, lastSyncCommit
 ```
 
-Report: new image tag, sync message (file count), redeploy outcome, runtime commit/health.
+Report: new image tag, sync message (file count), redeploy outcome, runtime commit/health, plus the release-notes brief (versions covered, highlights, breaking changes).
 
 ## Finding endpoints
 
