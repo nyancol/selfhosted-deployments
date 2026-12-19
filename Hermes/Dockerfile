@@ -4,35 +4,44 @@ USER root
 
 # 1. Install system dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential curl git procps file ca-certificates \
+    build-essential curl git procps file ca-certificates gnupg \
     && rm -rf /var/lib/apt/lists/*
 
-# 2. Setup non-root user with specific UID/GID (1000 is standard for primary user)
-# We use 'usermod' or 'useradd' only once. 
-RUN groupadd -g 1000 hermes_user && \
-    useradd -u 1000 -g hermes_user -m -s /bin/bash hermes_user
+# 2. Install GH cli (as root)
+RUN (type -p wget >/dev/null || (apt update && apt install wget -y)) \
+	&& mkdir -p -m 755 /etc/apt/keyrings \
+	&& out=$(mktemp) && wget -nv -O$out https://cli.github.com/packages/githubcli-archive-keyring.gpg \
+	&& cat $out | tee /etc/apt/keyrings/githubcli-archive-keyring.gpg > /dev/null \
+	&& chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg \
+	&& mkdir -p -m 755 /etc/apt/sources.list.d \
+	&& echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null \
+	&& apt update \
+	&& apt install gh -y
 
-# Create necessary directories
-RUN mkdir -p /home/linuxbrew/.linuxbrew && \
-    chown -R hermes_user:hermes_user /opt/data /home/hermes_user /home/linuxbrew
+# 3. Install gcloud cli (as root)
+RUN curl https://packages.cloud.google.com/apt/doc/apt-key.gpg | gpg --dearmor -o /usr/share/keyrings/cloud.google.gpg \
+	&& echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" | tee -a /etc/apt/sources.list.d/google-cloud-sdk.list \
+	&& apt-get update \
+	&& apt-get install google-cloud-cli -y
 
-# 3. Install Homebrew as the non-root user
-USER hermes_user
+# 4. Install jq (as root)
+RUN apt install jq -y
 
+# 5. Create a build user so Homebrew allows installation
+RUN useradd -m -s /bin/bash brewuser && \
+	mkdir -p /home/linuxbrew/.linuxbrew && \
+	chown -R brewuser:brewuser /home/linuxbrew
+
+USER brewuser
+
+# 6. Install Homebrew
 RUN /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ENV PATH="/home/linuxbrew/.linuxbrew/bin:${PATH}"
 
-WORKDIR /home/hermes_user
-
-# 4. Install Brew taps/tools
+# 7. Install Brew taps/tools
 RUN brew install spotify_player
 RUN brew tap openhue/cli && brew trust openhue/cli
 RUN brew install openhue-cli
 
 USER root
-
-# Set working directory to the data path or user home
-ENV HERMES_DATA_DIR=/opt/data
-
-
-# ENTRYPOINT ["hermes", "gateway", "run"]
+WORKDIR /opt/data
