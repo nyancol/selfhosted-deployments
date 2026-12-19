@@ -35,19 +35,6 @@ services:
       - "3001:3000"
     volumes:
       - lgtm-data:/data
-      # Declarative dashboard provisioning for Brick (grafana/otel-lgtm:0.32.1
-      # README, "Add custom dashboards"): provider file as a sibling of the
-      # image's own grafana-dashboards.yaml, dashboard JSON into the subdir
-      # the provider scans. Read-only: the dashboard's source of truth is
-      # this repo; UI edits are disabled on the provisioned copy.
-      # Provisioning creates a NEW dashboard with the stable uid "brick-red";
-      # the pre-existing manual dashboard (uid ad8wsk6) is untouched and stays
-      # until the provisioned copy is verified, then it is deleted by hand
-      # (owner-confirmed step — see the declarative-dashboard PR for the
-      # sequence). Rollback: remove these two lines and redeploy; Grafana
-      # then deletes the provisioned copy on the next start.
-      - ./dashboards-provider.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/brick.yaml:ro
-      - ./dashboards/brick-red.json:/otel-lgtm/grafana/conf/provisioning/dashboards/brick/brick-red.json:ro
     networks:
       - telemetry
       - caddy_public

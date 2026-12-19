@@ -5,6 +5,15 @@ this repo as the canonical, Arcane-managed shared deployment. This phase is
 inventory + desired state only; **no live sync, redeploy, or cutover has been
 performed from here.** Owner confirmation gates each cutover step below.
 
+> **Status update (2026-12-20):** declarative Brick dashboard provisioning
+> (provider + JSON read-only mounts, stable uid `brick-red`) was added in
+> PR #7 and removed at owner request — `Lgtm/dashboards-provider.yaml` and
+> `Lgtm/dashboards/brick-red.json` no longer exist, and the compose mounts
+> are gone, so nothing recreates the dashboard. The manual dashboard
+> (uid `ad8wsk6`) was deleted separately with owner approval. Rollback:
+> revert the removal PR and redeploy; Grafana re-provisions from Git at
+> startup. Sections 1–5 below remain the dated 2026-12-19 snapshot.
+
 ## 1. Current state (as of 2026-12-19)
 
 ### Live stack (Docker, read-only inspection)
@@ -180,6 +189,8 @@ After Phase D, rollback is still possible via git history in this repo.
 - **Dashboard provisioning**: the dashboard is manually imported; the synced
   `dashboards/brick-red.json` is a reference only. Auto-provisioning it via a
   compose mount would change live behavior — optional later improvement.
+  → Handled: added in PR #7, removed at owner request on 2026-12-20 (see the
+  status update at the top of this file).
 - **No zerobyte backup** of `lgtm-data` (evidence in §2) — decide whether to
   add coverage before relying on the volume for long-term telemetry history.
 - The repo folder is named `Lgtm` (sibling convention); the re-pointed sync
