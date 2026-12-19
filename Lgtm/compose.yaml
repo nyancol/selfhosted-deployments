@@ -1,0 +1,53 @@
+# ============================================================================
+# Standalone observability stack (Grafana LGTM) — one instance for the whole
+# host, canonical deployment for every app (prod container, dev run, test
+# run) exporting telemetry here. Instances distinguish themselves via
+# OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES (deployment.environment.name).
+#
+# Migrated from Brick-Master-Tracker obs/ (2026-12): this compose is
+# functionally identical to the one that created the live stack (compose
+# project `lgtm`, volume `lgtm_lgtm-data`) — the Arcane `lgtm` gitops sync
+# must keep pointing at project `lgtm` and this file; renaming either would
+# orphan the telemetry history volume.
+#
+#   cp .env.sample .env   (set GRAFANA_ADMIN_PASSWORD)
+#   docker compose up -d
+#
+# - Grafana UI: container port 3000 (published on the host as 3001).
+#   Caddy's :8091 site targets lgtm on caddy_public and must use the
+#   container port: lgtm:3000. The live Caddyfile currently targets
+#   lgtm:3001, which nothing inside the container network serves (502) —
+#   pre-existing ReverseProxy issue, owner decision pending.
+# - OTLP for containers on the shared `telemetry` network: http://lgtm:4318
+# - OTLP for host-run dev instances: http://127.0.0.1:4318 (loopback only —
+#   never publish 4317/4318 beyond loopback or route them through Caddy)
+# ============================================================================
+name: lgtm
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.32.1
+    container_name: lgtm
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in Lgtm/.env}
+    ports:
+      - "4318:4318"
+      - "3001:3000"
+    volumes:
+      - lgtm-data:/data
+    networks:
+      - telemetry
+      - caddy_public
+
+networks:
+  telemetry:
+    # Pin the real network name (compose would otherwise project-prefix it to
+    # obs_telemetry); app/preprod composes reference it as external: true.
+    name: telemetry
+  caddy_public:
+    external: true
+    name: "caddy_public"
+
+volumes:
+  lgtm-data:
