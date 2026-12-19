@@ -163,13 +163,13 @@ After Phase D, rollback is still possible via git history in this repo.
   loopback-only. Preserved as-is here (no live behavior change this phase);
   tightening to `127.0.0.1:4318` is a recommended follow-up that changes
   live behavior and needs a deliberate go-ahead.
-- **Caddy `:8091` route is broken today** (verified 2026-12-19): the live
-  `ReverseProxy/Caddyfile` targets `lgtm:3001`, but the lgtm container only
+- **Caddy `:8091` route was broken** (verified 2026-12-19): the live
+  `ReverseProxy/Caddyfile` targeted `lgtm:3001`, but the lgtm container only
   serves Grafana on container port `3000` (probe: `:3000` → 200,
-  `:3001` → unreachable; route through Caddy → 502). Grafana is therefore
-  reachable via host port `3001` only. Fixing the Caddyfile target to
-  `lgtm:3000` changes live behavior and belongs to a separate
-  owner-approved ReverseProxy change — deliberately not in this PR.
+  `:3001` → unreachable; route through Caddy → 502). Grafana was therefore
+  reachable via host port `3001` only. Fixed 2026-12-19 in the
+  owner-approved ReverseProxy follow-up: the Caddyfile now targets
+  `lgtm:3000` (host port `3001` direct access is unchanged).
 - **Dashboard provisioning**: the dashboard is manually imported; the synced
   `dashboards/brick-red.json` is a reference only. Auto-provisioning it via a
   compose mount would change live behavior — optional later improvement.

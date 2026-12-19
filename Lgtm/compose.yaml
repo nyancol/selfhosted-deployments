@@ -15,9 +15,8 @@
 #
 # - Grafana UI: container port 3000 (published on the host as 3001).
 #   Caddy's :8091 site targets lgtm on caddy_public and must use the
-#   container port: lgtm:3000. The live Caddyfile currently targets
-#   lgtm:3001, which nothing inside the container network serves (502) —
-#   pre-existing ReverseProxy issue, owner decision pending.
+#   container port: lgtm:3000 (nothing inside the container network serves
+#   3001; targeting it caused 502s before the 2026-12-19 ReverseProxy fix).
 # - OTLP for containers on the shared `telemetry` network: http://lgtm:4318
 # - OTLP for host-run dev instances: http://127.0.0.1:4318 (loopback only —
 #   never publish 4317/4318 beyond loopback or route them through Caddy)
