@@ -13,6 +13,12 @@ services:
       - .env
     environment:
       - TZ=Europe/Paris
+      # Declarative provisioning (zerobyte docs: guides/provisioning). The file
+      # intentionally manages LGTM ONLY: v0.46.0 startup sync adopts nothing
+      # (it matches rows with provisioning_id set, and the 9 existing
+      # UI-created resources have none), so listing them here would insert
+      # duplicates — they stay UI-managed until upstream supports adoption.
+      - PROVISIONING_PATH=/config/provisioning.json
     networks:
       - caddy_public
     volumes:
@@ -22,6 +28,9 @@ services:
       - ${DATA_DIR}/vaultwarden-data:/vaultwarden-data
       - ${DATA_DIR}/pocket-id-data/:/pocket-id-data
       - ${DATA_DIR}/caddy-data/:/caddy-id-data
+      # Provisioning file, read-only; applied once at container startup.
+      # Rollback = remove this line and PROVISIONING_PATH above, redeploy.
+      - ./provisioning.json:/config/provisioning.json:ro
       # Places prod SQLite (named volume from the places stack, read-only:
       # restic snapshots app.db + -wal + -shm together; SQLite replays WAL on restore).
       - places_places-data:/places-data:ro
