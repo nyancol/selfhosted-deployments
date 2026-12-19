@@ -14,7 +14,7 @@ services:
       - ./openbao/config:/openbao/config
       # Vault data must NOT live in the synced git tree: absolute host path,
       # seeded once at cutover (rsync from the old checkout, ownership kept).
-      - /home/yann/Documents/selfhosted-deployments/OpenBao/vault-data:/openbao/data
+      - /home/yann/Documents/selfhosted-deployments-state/OpenBao/data:/openbao/data
     environment:
       BAO_ADDR: http://127.0.0.1:8200
     cap_add:
