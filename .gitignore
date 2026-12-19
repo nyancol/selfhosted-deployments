@@ -1,2 +1,13 @@
 .env
 vw-data
+# Local OpenBao state — never commit.
+OpenBao/openbao/data/
+OpenBao/openbao/init-keys.json
+OpenBao/openbao/*.token
+OpenBao/openbao-transit/
+
+# Live credential, fix deliberately deferred — never commit.
+OpenBao/openbao/bootstrap.sh
+
+# Live cloudflared tunnel credentials — never commit.
+ReverseProxy/cloudflared/*.json
