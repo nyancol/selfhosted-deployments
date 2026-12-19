@@ -1,5 +1,6 @@
 {
   "title": "Brick Tracker — RED + Sessions/Actions",
+  "uid": "brick-red",
   "tags": ["brick-tracker", "otel"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -182,7 +183,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (http_response_status_code) (increase(http_server_request_count_total{deployment_environment_name=~\"$env\",http_route=~\"$route\"}[$__interval]))",
+          "expr": "sum by (http_response_status_code) (increase(http_server_request_count_total{deployment_environment_name=~\"$env\",http_route=~\"$route\"}[$__rate_interval]))",
           "legendFormat": "{{http_response_status_code}}",
           "range": true,
           "interval": "1m"
@@ -303,7 +304,7 @@
         {
           "refId": "A",
           "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
-          "expr": "sum by (counted) (increase(site_visit_count_total{deployment_environment_name=~\"$env\"}[$__interval]))",
+          "expr": "sum by (counted) (increase(site_visit_count_total{deployment_environment_name=~\"$env\"}[$__rate_interval]))",
           "legendFormat": "counted={{counted}}",
           "range": true,
           "interval": "1m"
