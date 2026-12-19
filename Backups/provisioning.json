@@ -45,6 +45,17 @@
 				"path": "places-data",
 				"isExistingRepository": false
 			}
+		}, {
+			"id": "lgtm-in-pi",
+			"organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8",
+			"name": "LGTM in Pi",
+			"backend": "rest",
+			"compressionMode": "auto",
+			"config": {
+				"url": "http://192.168.1.121:8000",
+				"path": "lgtm-data",
+				"isExistingRepository": false
+			}
 		}
 	],
 	"volumes": [
@@ -92,6 +103,15 @@
 			"autoRemount": true,
 			"config": {
 				"path": "/places-data"
+			}
+		}, {
+			"id": "lgtm",
+			"organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8",
+			"name": "LGTM",
+			"backend": "directory",
+			"autoRemount": true,
+			"config": {
+				"path": "/lgtm-data"
 			}
 		}
 	]

@@ -25,6 +25,10 @@ services:
       # Places prod SQLite (named volume from the places stack, read-only:
       # restic snapshots app.db + -wal + -shm together; SQLite replays WAL on restore).
       - places_places-data:/places-data:ro
+      # LGTM observability stack data (named volume from the lgtm stack,
+      # read-only: Grafana UI state + telemetry history; zerobyte never
+      # writes it, restic just snapshots the files).
+      - lgtm_lgtm-data:/lgtm-data:ro
 
 networks:
   caddy_public:
@@ -33,6 +37,10 @@ networks:
 
 # Named volume owned by the places stack (project `places`, volume `places-data`).
 # External: zerobyte never creates or writes it (ro mount above).
+# `lgtm_lgtm-data` is owned by the lgtm stack (project `lgtm`, volume
+# `lgtm-data`) — same external rule; renaming either orphans the data.
 volumes:
   places_places-data:
+    external: true
+  lgtm_lgtm-data:
     external: true
