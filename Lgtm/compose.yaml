@@ -1,0 +1,50 @@
+# ============================================================================
+# Standalone observability stack (Grafana LGTM) — one instance for the whole
+# host, canonical deployment for every app (prod container, dev run, test
+# run) exporting telemetry here. Instances distinguish themselves via
+# OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES (deployment.environment.name).
+#
+# Migrated from Brick-Master-Tracker obs/ (2026-12): this compose is
+# functionally identical to the one that created the live stack (compose
+# project `lgtm`, volume `lgtm_lgtm-data`) — the Arcane `lgtm` gitops sync
+# must keep pointing at project `lgtm` and this file; renaming either would
+# orphan the telemetry history volume.
+#
+#   cp .env.sample .env   (set GRAFANA_ADMIN_PASSWORD)
+#   docker compose up -d
+#
+# - Grafana UI: port 3001 (published; Caddy routes :8091 -> lgtm:3001 on the
+#   caddy_public network)
+# - OTLP for containers on the shared `telemetry` network: http://lgtm:4318
+# - OTLP for host-run dev instances: http://127.0.0.1:4318 (loopback only —
+#   never publish 4317/4318 beyond loopback or route them through Caddy)
+# ============================================================================
+name: lgtm
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.32.1
+    container_name: lgtm
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in obs/.env}
+    ports:
+      - "4318:4318"
+      - "3001:3000"
+    volumes:
+      - lgtm-data:/data
+    networks:
+      - telemetry
+      - caddy_public
+
+networks:
+  telemetry:
+    # Pin the real network name (compose would otherwise project-prefix it to
+    # obs_telemetry); app/preprod composes reference it as external: true.
+    name: telemetry
+  caddy_public:
+    external: true
+    name: "caddy_public"
+
+volumes:
+  lgtm-data:
