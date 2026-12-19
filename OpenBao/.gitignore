@@ -1,0 +1,8 @@
+# Local OpenBao state — never commit.
+openbao/data/
+openbao/init-keys.json
+openbao/*.token
+openbao-transit/
+
+# Live credential, fix deliberately deferred — never commit.
+openbao/bootstrap.sh

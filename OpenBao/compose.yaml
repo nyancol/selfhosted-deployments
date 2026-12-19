@@ -1,0 +1,23 @@
+services:
+  open_bao:
+    image: openbao/openbao:2.7.4
+    container_name: openbao
+    restart: unless-stopped
+    ports:
+      - "8200:8200"
+    volumes:
+      - ./openbao/config:/openbao/config
+      - ./openbao/data:/openbao/data
+    environment:
+      BAO_ADDR: http://127.0.0.1:8200
+    cap_add:
+      - IPC_LOCK
+    healthcheck:
+      # Accepts any HTTP response: uninitialized (501) and sealed (503)
+      # still mean the server is up and reachable.
+      test: ["CMD", "sh", "-c", "wget -q -S -O /dev/null http://127.0.0.1:8200/v1/sys/health 2>&1 | grep -q 'HTTP/'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    command: server

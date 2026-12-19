@@ -1,0 +1,14 @@
+{
+  "role_type": "jwt",
+  "user_claim": "repository",
+  "bound_audiences": ["openbao"],
+  "bound_claims_type": "glob",
+  "bound_claims": {
+    "repository": "nyancol/Brick-Master-Tracker",
+    "environment": "preprod",
+    "job_workflow_ref": "nyancol/Brick-Master-Tracker/.github/workflows/preprod-preview.yml@*"
+  },
+  "token_policies": ["brick-preprod-policy"],
+  "token_ttl": "15m",
+  "token_max_ttl": "30m"
+}
