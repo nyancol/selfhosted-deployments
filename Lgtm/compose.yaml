@@ -13,8 +13,11 @@
 #   cp .env.sample .env   (set GRAFANA_ADMIN_PASSWORD)
 #   docker compose up -d
 #
-# - Grafana UI: port 3001 (published; Caddy routes :8091 -> lgtm:3001 on the
-#   caddy_public network)
+# - Grafana UI: container port 3000 (published on the host as 3001).
+#   Caddy's :8091 site targets lgtm on caddy_public and must use the
+#   container port: lgtm:3000. The live Caddyfile currently targets
+#   lgtm:3001, which nothing inside the container network serves (502) —
+#   pre-existing ReverseProxy issue, owner decision pending.
 # - OTLP for containers on the shared `telemetry` network: http://lgtm:4318
 # - OTLP for host-run dev instances: http://127.0.0.1:4318 (loopback only —
 #   never publish 4317/4318 beyond loopback or route them through Caddy)
@@ -27,7 +30,7 @@ services:
     restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in obs/.env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in Lgtm/.env}
     ports:
       - "4318:4318"
       - "3001:3000"

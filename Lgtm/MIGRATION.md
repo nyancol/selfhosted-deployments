@@ -16,7 +16,7 @@ performed from here.** Owner confirmation gates each cutover step below.
 | Project dir | `/home/yann/Documents/selfhosted-deployments/lgtm` (= `/app/data/projects/lgtm` in Arcane) |
 | Named volume | `lgtm_lgtm-data` → `/data` (the only mount; **no bind mounts**) |
 | Networks | `telemetry` (created by this compose, pinned `name: telemetry`), `caddy_public` (external) |
-| Ports | host `4318→4318` (OTLP/HTTP), host `3001→3000` (Grafana UI) — both published on `0.0.0.0` |
+| Ports | container `4318` (OTLP/HTTP) and `3000` (Grafana UI); published on the host as `4318` and `3001` — both on `0.0.0.0`. Container `3001` serves nothing (host `3001` maps to container `3000`) |
 | Env | `GF_SECURITY_ADMIN_USER` / `GF_SECURITY_ADMIN_PASSWORD` interpolated from host-side `.env` in the project dir |
 | Retention | No retention settings configured anywhere — image defaults; all Prometheus/Loki/Tempo/Grafana state lives under `/data` |
 | Dashboard | `dashboards/brick-red.json` ("Brick Tracker — RED + Sessions/Actions", 8 panels) is synced to the project dir but **not mounted**; the dashboard was imported into the Grafana UI manually. Datasource = the image's auto-provisioned `prometheus`. No alert files exist. |
@@ -31,8 +31,15 @@ performed from here.** Owner confirmation gates each cutover step below.
   `lgtm`, `gitOpsManagedBy` = the sync id, `lastSyncCommit bfc329f` (Brick main
   HEAD). autoSync every 5 min, mode `deploy`, `redeployAfterSync: false`,
   `backupOnSave: true`.
+- Env-file convention: this repo tracks `.env.sample` (Arcane, Immich,
+  ReverseProxy, VaultWarden), and live project dirs confirm Arcane syncs it
+  through (Immich/ReverseProxy/VaultWarden/Places live dirs carry it next to
+  their host-side `.env`). The Brick-source sync copied Brick's
+  `.env.example` naming — the shared repo keeps `.env.sample`.
 - The host-side `.env` in the project dir is **never synced** — the Grafana
-  password stays host-only.
+  password stays host-only. After the re-point, the live dir's stale
+  `.env.example` (Brick naming) may linger harmlessly; removing it is
+  optional host hygiene, not part of this migration.
 - This is the coupling being removed: the shared LGTM deployment currently
   sources from the Brick repo's `obs/` subfolder.
 
@@ -83,9 +90,14 @@ performed from here.** Owner confirmation gates each cutover step below.
 - Explicitly forbidden: `docker compose down` on the `lgtm` project (would
   remove the `telemetry` network that brick-tracker/places/santa reference as
   external) and any deletion of `lgtm_lgtm-data`.
-- Backup coverage to verify (owner action, not blocking): whether zerobyte
-  (`Backups/` project) backs up the `lgtm-data` volume — that config lives in
-  zerobyte's own state, not in this repo.
+- **Backup coverage (verified read-only, 2026-12-19): `lgtm_lgtm-data` is NOT
+  backed up.** Evidence: (1) `Backups/provisioning.json` — identical to the
+  live zerobyte export — lists volume backups for caddy, immich, vaultwarden,
+  pocket-id, places only, with zero `lgtm` mentions; (2) the zerobyte compose
+  mounts no `lgtm` volume, so it cannot read the data; (3) a grep of
+  zerobyte's own state store found no `lgtm` reference. Telemetry history
+  currently lives only in the Docker volume. Adding zerobyte coverage is an
+  owner decision, deliberately not included here.
 
 ## 3. Brick-side follow-up (later phase, after cutover is verified)
 
@@ -120,7 +132,7 @@ performed from here.** Owner confirmation gates each cutover step below.
    rename the sync, do not change the project binding, do not enable
    redeploy.**
 3. Run the sync once. Verify: `lastSyncCommit` = the new selfhosted-deployments
-   commit; synced files = `compose.yaml`, `.env.example`,
+   commit; synced files = `compose.yaml`, `.env.sample`,
    `dashboards/brick-red.json` (identical content → no compose change);
    `docker ps` shows `lgtm` still running, healthy, same config-hash
    (no restart).
@@ -151,10 +163,18 @@ After Phase D, rollback is still possible via git history in this repo.
   loopback-only. Preserved as-is here (no live behavior change this phase);
   tightening to `127.0.0.1:4318` is a recommended follow-up that changes
   live behavior and needs a deliberate go-ahead.
+- **Caddy `:8091` route is broken today** (verified 2026-12-19): the live
+  `ReverseProxy/Caddyfile` targets `lgtm:3001`, but the lgtm container only
+  serves Grafana on container port `3000` (probe: `:3000` → 200,
+  `:3001` → unreachable; route through Caddy → 502). Grafana is therefore
+  reachable via host port `3001` only. Fixing the Caddyfile target to
+  `lgtm:3000` changes live behavior and belongs to a separate
+  owner-approved ReverseProxy change — deliberately not in this PR.
 - **Dashboard provisioning**: the dashboard is manually imported; the synced
   `dashboards/brick-red.json` is a reference only. Auto-provisioning it via a
   compose mount would change live behavior — optional later improvement.
-- **zerobyte backup coverage** of `lgtm-data` (see §2).
+- **No zerobyte backup** of `lgtm-data` (evidence in §2) — decide whether to
+  add coverage before relying on the volume for long-term telemetry history.
 - The repo folder is named `Lgtm` (sibling convention); the re-pointed sync
   composePath must spell it `Lgtm/compose.yaml`. Never rename the sync name
   `lgtm` or the project/dirName.
