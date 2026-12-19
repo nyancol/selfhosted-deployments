@@ -31,7 +31,7 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in Lgtm/.env}
     ports:
-      - "4318:4318"
+      - "127.0.0.1:4318:4318"
       - "3001:3000"
     volumes:
       - lgtm-data:/data

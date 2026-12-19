@@ -163,6 +163,13 @@ After Phase D, rollback is still possible via git history in this repo.
   loopback-only. Preserved as-is here (no live behavior change this phase);
   tightening to `127.0.0.1:4318` is a recommended follow-up that changes
   live behavior and needs a deliberate go-ahead.
+  → Resolved (item 44, owner-approved): `Lgtm/compose.yaml` now publishes
+  OTLP HTTP as `127.0.0.1:4318:4318`; the live binding tightens at the next
+  Arcane sync/redeploy. Container consumers keep `http://lgtm:4318` on the
+  `telemetry` network and host-run dev keeps `127.0.0.1:4318` — both
+  unchanged. Grafana host port `3001` stays on 0.0.0.0 in this change:
+  tightening it was outside the item-44 scope and remains an owner decision
+  (the Caddy `:8091` route now targets `lgtm:3000` — see next flag).
 - **Caddy `:8091` route was broken** (verified 2026-12-19): the live
   `ReverseProxy/Caddyfile` targeted `lgtm:3001`, but the lgtm container only
   serves Grafana on container port `3000` (probe: `:3000` → 200,
