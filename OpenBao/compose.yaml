@@ -1,3 +1,7 @@
+# Managed via Arcane (gitops sync "OpenBao", item 42). Project name pinned so
+# the compose default network keeps its stable name openbao_default.
+name: openbao
+
 services:
   open_bao:
     image: openbao/openbao:2.7.4
@@ -6,8 +10,11 @@ services:
     ports:
       - "8200:8200"
     volumes:
+      # Config is versioned in git and synced by Arcane; it stays relative.
       - ./openbao/config:/openbao/config
-      - ./openbao/data:/openbao/data
+      # Vault data must NOT live in the synced git tree: absolute host path,
+      # seeded once at cutover (rsync from the old checkout, ownership kept).
+      - /home/yann/Documents/selfhosted-deployments/OpenBao/vault-data:/openbao/data
     environment:
       BAO_ADDR: http://127.0.0.1:8200
     cap_add:
@@ -21,3 +28,10 @@ services:
       retries: 5
       start_period: 10s
     command: server
+
+# Reuse the existing openbao_default network (shared with the GitHub runners
+# and the prod app containers) instead of letting compose recreate it.
+networks:
+  default:
+    name: openbao_default
+    external: true
