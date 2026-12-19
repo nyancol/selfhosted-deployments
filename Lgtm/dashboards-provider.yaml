@@ -1,0 +1,21 @@
+# Grafana dashboard provisioning (apiVersion 1) for the Brick dashboard.
+# Mounted read-only by Lgtm/compose.yaml as a sibling file of the image's own
+# grafana-dashboards.yaml — this is the documented pattern of the pinned
+# image grafana/otel-lgtm:0.32.1 (README, "Add custom dashboards"): the
+# provider points at a dedicated subdir, and dashboard JSON files dropped
+# there are provisioned on startup. The subdir itself is created by the
+# dashboard JSON bind mount (see compose.yaml).
+#
+# allowUiUpdates is not set: it defaults to false, so the provisioned
+# dashboard is read-only in the UI and its source of truth is this repo
+# (edits = PR here + redeploy, matching the owner's config-over-UI
+# preference). Do not point this provider at a directory shared with other
+# projects: everything matching *.json under `path` gets provisioned.
+apiVersion: 1
+
+providers:
+  - name: "Brick Tracker"
+    type: file
+    options:
+      path: /otel-lgtm/grafana/conf/provisioning/dashboards/brick
+      foldersFromFilesStructure: false
