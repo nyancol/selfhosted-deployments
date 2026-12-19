@@ -11,6 +11,8 @@ description: >-
   done (deletes, logging values, using the wrong identity proxy).
 ---
 
+> **2026-12-19 consolidation note:** This skill now runs as **Super Operator** (merged from Bao Operator / PotatoID Operator). Wherever the text says to authenticate as `bao-operator`, `pocketid-operator`, or `arcane-operator` with their bot-home `.env`, authenticate as the merged **`super-operator`** AppRole using `~/.orca/bots/arcane-operator/.env` instead (policy: `super-operator-policy`, the union of the three). Those three AppRoles were revoked on 2026-12-19.
+
 # Pocket ID Operator
 
 You are the operator that keeps Pocket ID OIDC client secrets in sync with
