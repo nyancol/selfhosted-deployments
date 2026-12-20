@@ -14,11 +14,12 @@ services:
     environment:
       - TZ=Europe/Paris
       # Declarative provisioning (zerobyte docs: guides/provisioning). The file
-      # manages LGTM (applied) and the Secret Santa repository/volume —
-      # APPLIED 2026-12-20: the owner's explicit manual redeploy recreated
-      # zerobyte (container 8b99dac966eb…) at 10:55:10Z with the /santa-data
-      # mount and the WEBHOOK_* env below (merged desired state = running
-      # state).
+      # manages LGTM, Secret Santa and OpenBao (applied) and records the
+      # Brick repository/volume as UNAPPLIED desired state (the owner's
+      # explicit manual redeploy recreated zerobyte (container
+      # 8b99dac966eb…) at 10:55:10Z with the santa entries, and the same-day
+      # OpenBao apply followed; brick applies only via a future explicit
+      # owner manual redeploy, after the brick data migration).
       # MERGE NOTE: redeployPolicy=never (owner, 2026-12-20T00:42Z) still
       # means merges only file-sync (autoSync=true, syncInterval=5); any
       # future provisioning change applies only via an explicit owner manual
@@ -31,13 +32,22 @@ services:
       # Backup webhooks for the santa pre-backup app-consistent snapshot
       # (APPLIED with the 2026-12-20T10:55:10Z redeploy: job 8WfAP7pV runs
       # the pre-webhook with bearer auth; first snapshot + scratch restore
-      # rehearsal passed — see Backups/PROVISIONING.md).
-      # Origin = the santa container itself: both stacks sit on caddy_public
-      # (verified reachable from zerobyte), so no extra_hosts is needed.
+      # rehearsal passed — see Backups/PROVISIONING.md). The
+      # openbao-snapshot origin went live with the same-day OpenBao apply.
+      # Brick origin (PROPOSED, not applied — takes effect at the owner's
+      # explicit manual redeploy): origin = the brick container itself,
+      # http://brick-tracker:5000 — service/container name `brick-tracker`
+      # and internal port 5000 read from the app compose (nyancol/
+      # Brick-Master-Tracker compose.yaml, verified 2026-12-20, not
+      # assumed); brick-tracker and zerobyte already share caddy_public
+      # (the santa precedent: required shared network), so no extra_hosts
+      # or new network is needed. The brick hook path/endpoint ships
+      # separately (Brick-Master-Tracker PR) and no brick job exists until
+      # the owner gates in Backups/PROVISIONING.md pass.
       # 60s is the upstream default and the santa operator's minimum; the
       # verified hook run took 25ms and the first job run succeeded within
       # the timeout.
-      - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000,http://openbao-snapshot:8080
+      - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000,http://openbao-snapshot:8080,http://brick-tracker:5000
       - WEBHOOK_TIMEOUT=60
     networks:
       - caddy_public
@@ -63,6 +73,16 @@ services:
       # restic just snapshots the files). No playlist host directory is
       # mounted: the owner explicitly accepted no playlist backup.
       - secret-santa_secret-santa-data:/santa-data:ro
+      # Brick Tracker app data (DESIRED STATE, not applied: the volume does
+      # not exist yet — the app still binds ./brick-tracker-data; it is
+      # created and populated by the brick-tracker/MIGRATION.md runbook,
+      # and THIS mount only reaches the running zerobyte at a later
+      # owner-approved Backups redeploy. Because the volume is external,
+      # a Backups redeploy BEFORE the migration would fail to start
+      # zerobyte — the ordering gate is part of the runbook). Read-only:
+      # brick.db (SQLite WAL) + uploads/; zerobyte never writes it, restic
+      # just snapshots the app-consistent artifacts.
+      - brick-tracker_brick-tracker-data:/brick-data:ro
       # OpenBao snapshot staging dir — the host backups PARENT dir, mounted
       # READ-ONLY (implementation PR only; applies with an explicit owner
       # redeploy). zerobyte/restic read the runner-generated
@@ -81,8 +101,10 @@ networks:
 # Named volume owned by the places stack (project `places`, volume `places-data`).
 # External: zerobyte never creates or writes it (ro mount above).
 # `lgtm_lgtm-data` is owned by the lgtm stack (project `lgtm`, volume
-# `lgtm-data`) and `secret-santa_secret-santa-data` by the secret-santa
-# stack (project `secret-santa`, volume `secret-santa-data`) — same
+# `lgtm-data`), `secret-santa_secret-santa-data` by the secret-santa
+# stack (project `secret-santa`, volume `secret-santa-data`) and
+# `brick-tracker_brick-tracker-data` by the brick-tracker stack (project
+# `brick-tracker`, volume `brick-tracker-data`) — same
 # external rule; renaming any of these orphans the data.
 volumes:
   places_places-data:
@@ -90,4 +112,6 @@ volumes:
   lgtm_lgtm-data:
     external: true
   secret-santa_secret-santa-data:
+    external: true
+  brick-tracker_brick-tracker-data:
     external: true
