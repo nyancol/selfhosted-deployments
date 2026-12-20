@@ -14,11 +14,28 @@ services:
     environment:
       - TZ=Europe/Paris
       # Declarative provisioning (zerobyte docs: guides/provisioning). The file
-      # intentionally manages LGTM ONLY: v0.46.0 startup sync adopts nothing
+      # manages LGTM (applied) and PROPOSES the Secret Santa repository/volume.
+      # MERGE NOTE: the live Backup gitops sync has autoSync=true
+      # (syncInterval=5), so merging updates the project files automatically;
+      # but redeployPolicy=never (set by the owner 2026-12-20T00:42Z) means
+      # provisioning does NOT apply until an explicit owner manual redeploy.
+      # Explicit owner apply = manual Arcane gitops sync + zerobyte redeploy.
+      # v0.46.0 startup sync adopts nothing
       # (it matches rows with provisioning_id set, and the 9 existing
-      # UI-created resources have none), so listing them here would insert
+      # UI-created resources have none), so listing those would insert
       # duplicates — they stay UI-managed until upstream supports adoption.
       - PROVISIONING_PATH=/config/provisioning.json
+      # Backup webhooks for the santa pre-backup app-consistent snapshot
+      # (PROPOSAL; takes effect at the owner's explicit manual redeploy —
+      # see the MERGE NOTE above: file sync on merge is automatic, the
+      # redeploy that applies it is not, while redeployPolicy stays never).
+      # Origin = the santa container itself: both stacks sit on caddy_public
+      # (verified reachable from zerobyte), so no extra_hosts is needed.
+      # 60s is the upstream default and the santa operator's minimum;
+      # re-measure against the real snapshot after apply and adjust before
+      # relying on it.
+      - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000
+      - WEBHOOK_TIMEOUT=60
     networks:
       - caddy_public
     volumes:
@@ -38,6 +55,11 @@ services:
       # read-only: Grafana UI state + telemetry history; zerobyte never
       # writes it, restic just snapshots the files).
       - lgtm_lgtm-data:/lgtm-data:ro
+      # Secret Santa app data (named volume from the secret-santa stack,
+      # read-only: uploaded files + app state; zerobyte never writes it,
+      # restic just snapshots the files). No playlist host directory is
+      # mounted: the owner explicitly accepted no playlist backup.
+      - secret-santa_secret-santa-data:/santa-data:ro
 
 networks:
   caddy_public:
@@ -47,9 +69,13 @@ networks:
 # Named volume owned by the places stack (project `places`, volume `places-data`).
 # External: zerobyte never creates or writes it (ro mount above).
 # `lgtm_lgtm-data` is owned by the lgtm stack (project `lgtm`, volume
-# `lgtm-data`) — same external rule; renaming either orphans the data.
+# `lgtm-data`) and `secret-santa_secret-santa-data` by the secret-santa
+# stack (project `secret-santa`, volume `secret-santa-data`) — same
+# external rule; renaming any of these orphans the data.
 volumes:
   places_places-data:
     external: true
   lgtm_lgtm-data:
+    external: true
+  secret-santa_secret-santa-data:
     external: true

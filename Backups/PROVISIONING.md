@@ -20,18 +20,19 @@ v0.46.0).
   repository password is organization-level, the Pi REST server takes no
   credentials).
 
-## Why the file is LGTM-only (phase 1)
+## Why the 9 UI-created resources stay UI-managed
 
-The file currently contains exactly one repository (`lgtm-in-pi`) and one
-volume (`lgtm`). The 9 existing UI-created resources (volumes caddy, immich,
-pocket-id, vaultwarden, places; repositories immich-in-pi, vaultwarden-in-pi,
-pocketid-in-pi, places-in-pi) are **intentionally absent**: v0.46.0's startup
-sync only matches rows that already carry a `provisioning_id`, and UI-created
-resources have none. Listing them in the file would therefore INSERT duplicate
-rows at the next startup (and `restic init` any repo entry with
-`isExistingRepository: false`). There is no upstream-supported way to adopt or
-export UI-created resources; direct database tagging (`provisioning_id`) was
-rejected by the owner until supported upstream, so they stay UI-managed.
+The file currently contains exactly two repositories (`secret-santa-in-pi`,
+`lgtm-in-pi`) and two volumes (`santa`, `lgtm`). The 9 existing UI-created
+resources (volumes caddy, immich, pocket-id, vaultwarden, places;
+repositories immich-in-pi, vaultwarden-in-pi, pocketid-in-pi, places-in-pi)
+are **intentionally absent**: v0.46.0's startup sync only matches rows that
+already carry a `provisioning_id`, and UI-created resources have none. Listing
+them in the file would therefore INSERT duplicate rows at the next startup
+(and `restic init` any repo entry with `isExistingRepository: false`). There is
+no upstream-supported way to adopt or export UI-created resources; direct
+database tagging (`provisioning_id`) was rejected by the owner until supported
+upstream, so they stay UI-managed.
 
 A future full mirror must reproduce the live values exactly. Known live facts
 to preserve:
@@ -42,6 +43,121 @@ to preserve:
 - volume display names as shown in the UI (e.g. `Pocket-ID`);
 - the vaultwarden repository config carries explicit
   `uploadLimit`/`downloadLimit` objects with `enabled: false`.
+
+## Secret Santa entries (PROPOSAL-ONLY; apply gated on explicit owner redeploy)
+
+The santa entries in `provisioning.json` are a **proposal**: current
+production approval is LGTM-only. The entries stay visible here as proposed
+desired state.
+
+### Live-policy status: merge syncs files automatically; apply requires a manual redeploy
+
+Live policy verified by coordinator reads:
+
+- Read 2026-12-20T00:40Z (`GET /api/agents/0/gitops/syncs`): the **Backup**
+  sync (id `22dede6a-b271-4f27-a422-fc5664c7f876`, project
+  `08b7886a-3afe-4db1-a4f2-e2aac01b11f9`) had `autoSync=true`,
+  `syncInterval=5`, `redeployPolicy=running`, `redeployAfterSync=false`,
+  `pullImageAfterSync=false`, branch `main`,
+  `lastSyncCommit=462863c1b4be94c22665c18f5c95a1e71ecf1279` — with
+  `redeployPolicy=running`, a merge could have been auto-redeployed (an
+  automatic apply the owner had not approved; the PR was blocked).
+- Owner chose **disable auto-redeploy first**: at 2026-12-20T00:42Z the
+  coordinator changed ONLY `redeployPolicy` from `running` to `never` and
+  verified the rest unchanged (`autoSync=true`, `syncInterval=5`,
+  `redeployAfterSync=false`, `pullImageAfterSync=false`, branch `main`,
+  `lastSyncCommit=462863c…`, zero core-setting mismatches, project running;
+  no sync or redeploy was triggered).
+
+Therefore: **merging this PR still lets the next automatic sync update the
+Backups project files, but provisioning cannot apply until an explicit
+owner manual redeploy while `redeployPolicy` remains `never`.** Automatic
+apply-on-merge is no longer possible under this policy; if the policy is
+ever changed back (or to any auto-redeploy mode), the merge-is-gated
+warning returns and the PR must be re-blocked.
+
+### The owner-apply step
+
+Apply requires the explicit owner step — a manual Arcane gitops sync +
+zerobyte project redeploy/recreate — followed by runtime/health checks and
+exact-delta verification (zerobyte logs `Synchronized 2 provisioned
+repositories and 2 provisioned volumes`; then verify the new rows: repo
+`secret-santa-in-pi` restic-init'd at `http://192.168.1.121:8000` path
+`secret-santa`, volume `santa` mounted at `/santa-data`).
+
+| Entry | id | details |
+| --- | --- | --- |
+| repository | `secret-santa-in-pi` | backend `rest`, url `http://192.168.1.121:8000`, path `secret-santa`, `isExistingRepository: false` (first apply runs `restic init` there, organization-level password) |
+| volume | `santa` | backend `directory`, path `/santa-data`, backed by the read-only compose mount of external volume `secret-santa_secret-santa-data` (owned by the secret-santa stack; zerobyte never creates or writes it) |
+
+Notes:
+
+- The volume config intentionally omits `readOnly`: v0.46.0's directory
+  schema accepts `readOnly` only as literal `false`, so `true` would fail
+  validation. Read-only enforcement is the compose `:ro` mount alone.
+- The mount is `/santa-data`, read-only. The playlist host directory is
+  deliberately NOT mounted or backed up (owner explicitly accepted no
+  playlist backup).
+- The preprod stack's volume
+  (`secret-santa-preprod_secret-santa-preprod-data`) is not backed up either.
+
+### App-consistent snapshot — contract set, apply + secret staging pending
+
+The santa operator has fixed the webhook integration contract; the endpoint
+itself ships in the app PR (not yet open). What this PR already carries:
+
+- zerobyte env (compose, proposal-only): `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000`
+  and `WEBHOOK_TIMEOUT=60`. The origin is the santa container itself — both
+  stacks are on `caddy_public` (verified reachable from zerobyte read-only),
+  so no shared-network or `extra_hosts` change is needed. The public Caddy
+  fallback `https://santa.patates.club/...` is NOT proposed.
+- 60 s is the upstream default and the operator's minimum (the snapshot is
+  expected to take seconds). The final timeout must be **measured after
+  deployment and adjusted before relying on it** — no measurement has
+  happened yet.
+
+Apply-time steps (per-job, UI/API — jobs and webhooks are not
+file-provisionable in v0.46.0), after the app PR's endpoint is live:
+
+1. Pre-backup webhook URL: `POST http://santa:3000/api/v1/backup/snapshot`.
+   No post-backup webhook — the operator specified none; do not invent one.
+2. Authorization header: `Authorization: Bearer <SNAPSHOT_HOOK_TOKEN>`.
+   The app endpoint fails closed (rejects everything) while the token is
+   unset/empty, so a mis-staged secret fails the backup loudly instead of
+   snapshotting unauthenticated.
+3. Secret staging (owner/operator, before the job is saved with the
+   header): the value is scoped in OpenBao at `secret/santa/prod/backup`
+   field `hook_secret` (preprod twin `secret/santa/preprod/backup`); the
+   prod-entrypoint overlay delivers it to the app as `SNAPSHOT_HOOK_TOKEN`.
+   Zerobyte stores webhook header values as plaintext in its DB and webhooks
+   are not file-provisioned, so the same value must be injected into the job
+   header through the approved UI/API secret-handling flow — never into git,
+   compose, provisioning.json or logs. The value stays out of this repo.
+
+Snapshot semantics (for verification after apply): the endpoint runs an
+online better-sqlite3 `db.backup()` to a temp file in `/data`, fsync +
+atomic rename to `/data/app-backup.db`, then `PRAGMA integrity_check`; any
+failure or non-ok integrity returns non-2xx, which fails the pre-backup
+hook and stops the backup before restic runs.
+
+**Warning — no prod santa backup until the webhook is configured and
+verified.** Backing up the live SQLite file directly is NOT
+application-consistent: a plain file copy of `app.db` can miss transactions
+that are only in the WAL and can capture a torn state. Until the
+pre-backup snapshot webhook is live and verified end-to-end, no santa
+backup job may run against prod.
+
+**Future job selection (UI/API, when the job is created)** — paths relative
+to the volume (zerobyte mounts it at `/santa-data`):
+
+- include ONLY `/app-backup.db` (the webhook's atomic snapshot artifact;
+  `/santa-data/app-backup.db` in the container) and `/ads`
+  (`/santa-data/ads`);
+- exclude the live `app.db`, `app.db-wal`, `app.db-shm`
+  (`/santa-data/app.db*`) — they are never app-consistent and must never be
+  snapshotted directly;
+- exclude playlist content — the owner explicitly accepted no playlist
+  backup.
 
 ## Behavior and rollback
 
@@ -55,7 +171,8 @@ to preserve:
 - First-time creation of the lgtm repository with `isExistingRepository:
   false` runs `restic init` on the REST server at `http://192.168.1.121:8000`,
   path `lgtm-data`, using the organization-level restic password (no custom
-  password).
+  password). The santa repository follows the same rule on its first apply
+  (path `secret-santa` on the same server).
 - Rollback: remove the `PROVISIONING_PATH` environment line and the
   `./provisioning.json` mount from `compose.yaml`, redeploy. Never delete
   zerobyte rows, resources or data to roll back.
