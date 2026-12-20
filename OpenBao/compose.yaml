@@ -35,7 +35,7 @@ services:
   # locally built image — see snapshot-runner/BUILD.md for the build/verify
   # procedure; never a mutable tag. Publishes no ports; internal-only.
   snapshot-runner:
-    image: openbao-snapshot-runner@sha256:8c229ebe79c0c6a49a8985c99d3bac33fbf8d8f8e3be310521cebb625dbbc7ee
+    image: openbao-snapshot-runner@sha256:1056b9c6db3b46fbd219f05389f7307d51468f7f5dbed2eca52756f1a737b45f
     container_name: openbao-snapshot
     restart: unless-stopped
     depends_on:

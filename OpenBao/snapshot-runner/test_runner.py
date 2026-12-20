@@ -600,6 +600,98 @@ class SnapshotEndpointTest(unittest.TestCase):
         kinds = [(r["method"], r["path"]) for r in bao.requests]
         self.assertIn(("POST", "/v1/auth/token/revoke-self"), kinds)
 
+    # -- post-rename / pre-rename failure windows ----------------------------
+
+    def test_dir_fsync_failure_after_snapshot_rename_leaves_no_orphan(self):
+        """Injected failure right after os.replace (directory fsync): the
+        final .snap must not survive the failed atomic_write."""
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        older = self._older_pairs()
+        standard_openbao_routes(bao)
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        with mock.patch.object(runner.SnapshotStore, "_fsync_dir",
+                               side_effect=OSError("dir fsync failed")):
+            status, _p = post_snapshot(server.server_address[1],
+                                       bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self._assert_only_older_pairs_remain(older)
+
+    def test_dir_fsync_failure_after_manifest_rename_leaves_no_orphan(self):
+        """The snapshot survives its fsync but the manifest's post-rename
+        fsync fails: no snap/manifest pair may remain."""
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        older = self._older_pairs()
+        standard_openbao_routes(bao)
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        with mock.patch.object(runner.SnapshotStore, "_fsync_dir",
+                               side_effect=[None, OSError("dir fsync failed")]):
+            status, _p = post_snapshot(server.server_address[1],
+                                       bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self._assert_only_older_pairs_remain(older)
+
+    def test_pre_rename_write_failure_leaves_nothing(self):
+        """A mid-stream write failure (before the rename) leaves neither a
+        final file nor a temp file — comparison case for the post-rename
+        window."""
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        older = self._older_pairs()
+        standard_openbao_routes(bao)
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+
+        def failing_stream(token):
+            yield b"\x1f\x8bpartial"
+            raise OSError("download died mid-stream")
+
+        with mock.patch.object(runner.OpenBaoClient, "stream_snapshot",
+                               side_effect=failing_stream):
+            status, _p = post_snapshot(server.server_address[1],
+                                       bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self._assert_only_older_pairs_remain(older)
+
+    def test_symlinked_auto_dir_fails_closed_over_http(self):
+        """End-to-end: a symlinked auto/ fails the snapshot closed and the
+        outside target is never chmod'ed, created, written or deleted."""
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        standard_openbao_routes(bao)
+        outside = os.path.join(self.tmp, "outside-auto-target")
+        os.makedirs(outside)
+        os.chmod(outside, 0o755)
+        keep_file = os.path.join(outside, "precious.txt")
+        with open(keep_file, "w") as f:
+            f.write("do not touch")
+        outside_listing = sorted(os.listdir(outside))
+        os.symlink(outside, self.auto)
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        status, payload = post_snapshot(server.server_address[1],
+                                        bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self.assertEqual(payload, {"error": "server misconfigured"})
+        self.assertEqual(_mode(outside), 0o755)
+        self.assertEqual(sorted(os.listdir(outside)), outside_listing)
+        self.assertTrue(os.path.exists(keep_file))
+        # Not even the login+snapshot chain ran to the point of writing: the
+        # fake saw only the login before the staging check refused.
+        kinds = [(r["method"], r["path"]) for r in bao.requests]
+        self.assertNotIn(("GET", "/v1/sys/storage/raft/snapshot"), kinds)
+
     # -- token revocation contract ------------------------------------------
 
     def _revoke_failing_bao(self, body=GZIP_BODY):
@@ -789,6 +881,37 @@ class PruneRulesTest(unittest.TestCase):
         for suffix in (".snap", ".manifest.json"):
             with open(os.path.join(self.auto, "openbao-%s%s" % (ts, suffix)), "wb") as f:
                 f.write(b"x")
+
+    def test_symlinked_auto_dir_fails_closed_everywhere(self):
+        """auto/ itself as a symlink must be rejected before any chmod,
+        write or prune; the outside target is never touched."""
+        outside = os.path.join(self.tmp, "outside-auto-target")
+        os.makedirs(outside)
+        os.chmod(outside, 0o755)
+        keep_file = os.path.join(outside, "precious.txt")
+        with open(keep_file, "w") as f:
+            f.write("do not touch")
+        outside_listing = sorted(os.listdir(outside))
+        shutil.rmtree(self.auto)  # setUp pre-created a real auto/; replace it
+        os.symlink(outside, self.auto)
+
+        # ensure_dirs refuses and never chmods/creates inside the target.
+        with self.assertRaises(runner.RunnerError):
+            self.store.ensure_dirs()
+        self.assertEqual(_mode(outside), 0o755)
+        self.assertEqual(sorted(os.listdir(outside)), outside_listing)
+
+        # atomic_write refuses: nothing is written through the link.
+        with self.assertRaises(runner.RunnerError):
+            self.store.atomic_write(os.path.join(self.auto, "openbao-20260101T000000Z.snap"),
+                                    iter([b"data"]))
+
+        # prune refuses: the pre-existing target content is never deleted.
+        with self.assertRaises(runner.RunnerError):
+            self.store.prune(3)
+        self.assertTrue(os.path.exists(keep_file))
+        self.assertEqual(sorted(os.listdir(outside)), outside_listing)
+        self.assertTrue(os.path.islink(self.auto))  # the link itself untouched
 
     def test_auto_dir_enforced_0700_and_parent_never_touched(self):
         # Pre-existing auto/ with a too-open mode is corrected on ensure.

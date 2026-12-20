@@ -315,13 +315,29 @@ class SnapshotStore:
     def __init__(self, cfg: Config):
         self.cfg = cfg
 
+    def _check_auto_dir(self) -> str:
+        """Fail closed when auto/ itself is a symlink.
+
+        A symlinked staging dir could make an outside directory appear
+        contained (prune resolves with realpath) and would be chmod'ed,
+        written and pruned. Rejected before EVERY chmod, write and prune
+        operation — not only once at startup. Returns the real auto path.
+        """
+        auto = self.cfg.auto_dir
+        if os.path.islink(auto):
+            raise RunnerError(500, ERR_MISCONFIGURED,
+                              "auto staging dir must not be a symlink")
+        return os.path.realpath(auto)
+
     def ensure_dirs(self) -> None:
         """Create the runner's auto/ staging dir, enforced to mode 0700.
 
         Only auto/ is ever chmod'ed — never the parent backups dir and never
-        the preserved pre-cutover artifacts.
+        the preserved pre-cutover artifacts. A symlinked auto/ is rejected.
         """
+        self._check_auto_dir()
         os.makedirs(self.cfg.auto_dir, mode=0o700, exist_ok=True)
+        self._check_auto_dir()  # revalidate: makedirs must not have linked
         os.chmod(self.cfg.auto_dir, 0o700)  # enforce even if it pre-existed
         mode = stat.S_IMODE(os.stat(self.cfg.auto_dir).st_mode)
         if mode != 0o700:
@@ -339,8 +355,12 @@ class SnapshotStore:
         """Write temp file in auto/, fsync file+dir, rename atomically, mode 0600.
 
         Returns (size, sha256hex) of the written content (sha256hex is "" when
-        no hash_state is given).
+        no hash_state is given). Failure semantics: a pre-rename failure
+        removes only the temp file; a post-rename failure (directory fsync)
+        also removes the just-renamed final file, so no orphan ever survives
+        a failed atomic_write.
         """
+        self._check_auto_dir()
         tmp = os.path.join(self.cfg.auto_dir, ".tmp-%s.tmp" % uuid.uuid4().hex)
         size = 0
         try:
@@ -357,10 +377,16 @@ class SnapshotStore:
                 os.fsync(out.fileno())
             os.chmod(tmp, 0o600)
             os.replace(tmp, final_path)
-            self._fsync_dir(self.cfg.auto_dir)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+        # Post-rename window: if the directory fsync fails, the just-renamed
+        # final file must not survive the failed write.
+        try:
+            self._fsync_dir(self.cfg.auto_dir)
+        except Exception:
+            _unlink_quiet(final_path)
+            raise
         return size, (hash_state.hexdigest() if hash_state is not None else "")
 
     def verify_gzip_magic(self, path: str) -> bool:
@@ -384,8 +410,9 @@ class SnapshotStore:
 
         Never follows symlinks, never leaves auto/, never touches temp files,
         the marker, or anything not matching the exact runner name patterns.
+        A symlinked auto/ is rejected before any scan or unlink.
         """
-        auto = os.path.realpath(self.cfg.auto_dir)
+        auto = self._check_auto_dir()
         try:
             entries = list(os.scandir(auto))
         except OSError:
@@ -548,6 +575,13 @@ def _parse_iso(value) -> datetime | None:
         return None
 
 
+def _unlink_quiet(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 def evaluate_freshness(cfg: Config, store: SnapshotStore, probe: ResticProbe,
                        alert: DiscordAlert) -> str:
     """One freshness cycle. Returns a generic action label (also used by tests)."""
@@ -686,17 +720,10 @@ class SnapshotHandler(BaseHTTPRequestHandler):
 
     # -- snapshot flow -------------------------------------------------------
 
-    @staticmethod
-    def _unlink_quiet(path: str) -> None:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-
     def _cleanup_new_pair(self, ts: str) -> None:
         """Remove ONLY this run's unacknowledged artifacts (never older pairs)."""
         for name in ("openbao-%s.snap" % ts, "openbao-%s.manifest.json" % ts):
-            self._unlink_quiet(os.path.join(self.cfg.auto_dir, name))
+            _unlink_quiet(os.path.join(self.cfg.auto_dir, name))
 
     def _handle_snapshot(self) -> None:
         cfg = self.cfg
@@ -726,15 +753,20 @@ class SnapshotHandler(BaseHTTPRequestHandler):
                 ts = self._unique_ts()
                 snap_name = "openbao-%s.snap" % ts
                 snap_path = os.path.join(cfg.auto_dir, snap_name)
-                digest = hashlib.sha256()
-                size, sha_hex = store.atomic_write(snap_path,
-                                                   client.stream_snapshot(token),
-                                                   digest)
-                if size == 0 or not store.verify_gzip_magic(snap_path):
-                    self._unlink_quiet(snap_path)
-                    raise RunnerError(500, ERR_GENERIC,
-                                      "snapshot body failed validation")
                 try:
+                    # The cleanup boundary starts BEFORE the snapshot write:
+                    # every failure from atomic_write (including a post-rename
+                    # directory-fsync failure) through gzip validation, the
+                    # manifest, inventory, prune, revocation and the 200 send
+                    # must leave no unpaired new artifact — older pairs are
+                    # never touched (atomic_write additionally removes its own
+                    # renamed file on a post-rename fsync failure).
+                    digest = hashlib.sha256()
+                    size, sha_hex = store.atomic_write(
+                        snap_path, client.stream_snapshot(token), digest)
+                    if size == 0 or not store.verify_gzip_magic(snap_path):
+                        raise RunnerError(500, ERR_GENERIC,
+                                          "snapshot body failed validation")
                     manifest = {
                         "timestamp_utc": _ts_to_iso(ts),
                         "file": snap_name,
@@ -754,20 +786,14 @@ class SnapshotHandler(BaseHTTPRequestHandler):
                     LOG.info("snapshot written size=%d prune deleted=%d kept=%d "
                              "skipped=%d", size, prune["deleted"], prune["kept"],
                              prune["skipped"])
-                except Exception:
-                    # Any failure after the .snap rename must leave no unpaired
-                    # new artifact behind: remove this run's snap and any new
-                    # manifest; older pairs are never touched.
-                    self._cleanup_new_pair(ts)
-                    raise
-                # Revoke BEFORE acknowledging: a revoke failure must produce a
-                # generic failure, never a 200, and no unacknowledged pair.
-                if not client.revoke_self(token):
+                    # Revoke BEFORE acknowledging: a revoke failure must
+                    # produce a generic failure, never a 200, and no
+                    # unacknowledged pair.
+                    if not client.revoke_self(token):
+                        revoke_attempted = True
+                        raise RunnerError(500, ERR_GENERIC,
+                                          "token revocation failed")
                     revoke_attempted = True
-                    self._cleanup_new_pair(ts)
-                    raise RunnerError(500, ERR_GENERIC, "token revocation failed")
-                revoke_attempted = True
-                try:
                     self._json(200, payload)  # the single acknowledgment point
                 except Exception:
                     self._cleanup_new_pair(ts)
@@ -834,8 +860,10 @@ def main() -> None:
     store = SnapshotStore(cfg)
     try:
         store.ensure_dirs()
-    except OSError:
-        LOG.error("snapshot staging directory unavailable; snapshots will fail closed")
+    except Exception:
+        # Fail closed but keep serving /health; snapshots refuse to run.
+        LOG.error("snapshot staging directory unavailable or unsafe; "
+                  "snapshots will fail closed")
     stop = threading.Event()
     threading.Thread(target=freshness_loop, args=(cfg, stop), daemon=True).start()
     server = build_server(cfg)

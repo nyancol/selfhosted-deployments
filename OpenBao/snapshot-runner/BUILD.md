@@ -26,8 +26,8 @@ involved for restic.
 cd OpenBao/snapshot-runner
 docker build -t openbao-snapshot-runner .
 docker images --no-trunc --format '{{.ID}}' openbao-snapshot-runner
-# reference build after the review-fix rebuild produced:
-#   sha256:8c229ebe79c0c6a49a8985c99d3bac33fbf8d8f8e3be310521cebb625dbbc7ee
+# reference build after the failure-boundary-fix rebuild produced:
+#   sha256:1056b9c6db3b46fbd219f05389f7307d51468f7f5dbed2eca52756f1a737b45f
 ```
 
 Verified during the reference build(s): `SHA256SUMS: OK`,
