@@ -1,0 +1,8 @@
+# Hostname outside the patates.club zone.
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: /etc/cloudflared/00000000-0000-0000-0000-000000000000.json
+
+ingress:
+  - hostname: photos.example.com
+    service: http://caddy:8080
+  - service: http_status:404

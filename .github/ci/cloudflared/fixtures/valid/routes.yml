@@ -1,0 +1,12 @@
+# Two routes on real Caddy site ports + the mandatory catch-all.
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: /etc/cloudflared/00000000-0000-0000-0000-000000000000.json
+
+ingress:
+  - hostname: photos.patates.club
+    service: http://caddy:8080
+  - hostname: brique.patates.club
+    service: http://caddy:8090
+  - hostname: brique-staging.patates.club
+    service: http://caddy:8089
+  - service: http_status:404

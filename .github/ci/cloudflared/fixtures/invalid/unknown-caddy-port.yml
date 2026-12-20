@@ -1,0 +1,8 @@
+# Port 9999 has no site block in the Caddyfile — nothing is listening.
+tunnel: 00000000-0000-0000-0000-000000000000
+credentials-file: /etc/cloudflared/00000000-0000-0000-0000-000000000000.json
+
+ingress:
+  - hostname: photos.patates.club
+    service: http://caddy:9999
+  - service: http_status:404

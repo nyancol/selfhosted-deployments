@@ -1,0 +1,47 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# VALIDATE-ONLY WORKFLOW — the FIRST workflow ever added to this repository.
+#
+#   • Read-only by construction: it only parses two files from the checkout
+#     (ReverseProxy/cloudflared/config.yml and ReverseProxy/Caddyfile).
+#   • No secrets, no Cloudflare API, no OpenBao, no Arcane, no deploy, no
+#     container changes, no self-hosted runner.
+#   • The owner may ask to strip this workflow entirely; nothing else in the
+#     repo depends on it.
+#
+# It guards the locally-managed Cloudflare tunnel's ingress config (see
+# ReverseProxy/TUNNEL.md): header pair, catch-all placement, hostname rules
+# and Caddy site ports.
+# ═══════════════════════════════════════════════════════════════════════════
+name: Cloudflared config validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "ReverseProxy/**"
+      - ".github/ci/cloudflared/**"
+      - ".github/workflows/cloudflared-config-validate.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflared-config-validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate cloudflared config.yml (ingress as code)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate ReverseProxy/cloudflared/config.yml
+        run: |
+          python3 .github/ci/cloudflared/validate_config.py \
+            --config ReverseProxy/cloudflared/config.yml \
+            --caddyfile ReverseProxy/Caddyfile
+
+      - name: Unit tests (validator + fixtures)
+        run: python3 .github/ci/cloudflared/test_validate_config.py
