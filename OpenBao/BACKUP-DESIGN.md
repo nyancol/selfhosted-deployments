@@ -536,8 +536,10 @@ path "auth/approle/role" {
   kits; idempotent).
 - Credentials: `BAO_ROLE_ID` / `BAO_SECRET_ID` in the **Arcane-managed
   OpenBao deployment env** `~/Documents/selfhosted-deployments/OpenBao/.env`
-  (created at rollout, 0600; the bare `.env` gitignore rule already covers
-  it) — the App Factory prod pattern, consumed via the compose `env_file`.
+  (0600; the bare `.env` gitignore rule already covers it) — the App Factory
+  prod pattern, consumed via the compose `env_file`. Per the §4 order the
+  pair is generated and written only AFTER `bootstrap.sh` has created the
+  role — never before, and never in git or logs.
 - SecretID: 30-day TTL per house practice, rotated overlap-safe (write +
   verify new, then destroy old) per the bao-operator skill.
 
@@ -640,38 +642,52 @@ all; and the freshness alert has a ≤26 h detection latency by design.
 ## 4. Rollout plan (future — explicitly NOT executed here)
 
 Order and ownership; every "apply" step is an explicit owner action because
-both OpenBao and Backup projects run `redeployPolicy=never`:
+both OpenBao and Backup projects run `redeployPolicy=never`. The sequence is
+deliberately **credential-first**: the AppRole exists before any `.env` that
+references it, and the runner never starts before its credentials and
+capability are verified. The deferred escrow LOCATION and the separate owner
+apply approval gate EVERY apply step below:
 
-1. **Repo PR (implementation):** runner script (with the **image digest
-   pinned**) + compose service + `openbao/backup/` kit + doc updates.
-2. **Owner:** merge → Arcane syncs both projects → **set
-   `OPENBAO_SOURCE_COMMIT` in the OpenBao deployment `.env` to the exact
-   Arcane `lastSyncCommit` after the sync confirms that commit, BEFORE the
-   manual redeploy** (repeated at every future config/kit rollout; the
-   runner refuses to snapshot without it) → manual redeploy of
-   **OpenBao** (creates the rest of `.env` first: AppRole pair + webhook
-   secret + freshness credentials, 0600; creates the `auto/`
-   subdirectory) → verify runner `GET /health` inside the docker network;
-   verify the built runner image digest matches the compose reference and
-   `restic version` inside the container matches the pinned version.
-3. **Root (one-time, owner-approved):** apply the backup kit
-   (`openbao/backup/bootstrap.sh`); generate the SecretID (30-day TTL);
-   verify login; **capability test starting from the read-only policy**: a
-   real save attempt with the new role — if it 403s, add `sudo` to the
-   policy, re-apply, re-test, and record the verified minimum; do not add
-   `sudo` speculatively.
-4. **Owner (Backups side):** compose env origin + read-only staging mount →
-   redeploy zerobyte (explicit, per policy) → provisioning.json entries
-   (`openbao-in-pi` repo, path `openbao`, `isExistingRepository: false`;
-   `openbao` volume, directory backend, path `/openbao-snapshots`) merged →
-   explicit zerobyte redeploy applies them (`restic init` runs on first
-   apply with the org password) → job + webhook header + Discord
-   destination + routing created in the UI → include filter
-   `/auto/*.snap` + `/auto/*.manifest.json` only (exclude markers, temp
-   files, compose YAML) → **probe check:** the read-only
-   `restic snapshots --latest 1 --json` query succeeds against the new repo
-   → **Backup now** test → first real snapshot + manifest → **scratch
-   restore rehearsal** (runbook §6) → evidence recorded in
+1. **Repo PR (implementation) → merge → sync:** runner script (with the
+   **image digest pinned**) + compose service + `openbao/backup/` kit + doc
+   updates merge and Arcane syncs both projects — **files only, nothing
+   runs yet**. Gates: escrow LOCATION supplied + separate owner apply
+   approval.
+2. **Owner provisions the identity first (root, one time):** create the
+   runner `auto/` staging directory on the host with mode 0700, then run
+   `openbao/backup/bootstrap.sh` with root to create
+   `openbao-backup-policy` and the `openbao-backup` AppRole. Root is used
+   only for this owner-run provisioning step — never by automation.
+3. **Owner writes the complete deployment `.env` (0600):** generate the
+   30-day SecretID (overlap-safe rotation discipline) and write the full
+   env — AppRole pair (`BAO_ROLE_ID`/`BAO_SECRET_ID`), webhook secret,
+   freshness credentials, and the exact Arcane `lastSyncCommit` as
+   `OPENBAO_SOURCE_COMMIT` (read after the sync confirms that commit;
+   repeated at every future config/kit rollout — the runner refuses to
+   snapshot without it). No secret values go into git or logs.
+4. **Owner capability test (read-first) with the NEW AppRole:** attempt a
+   save against the official `sys/storage/raft/snapshot` endpoint; add
+   `sudo` to the policy only if the save provably fails without it,
+   re-apply, re-test, and record the verified minimum — never
+   speculatively. Any manual test snapshot follows the runbook's manifest
+   requirements (RESTORE-RUNBOOK.md §3: sidecar manifest with the exact
+   Arcane `source_git_commit`).
+5. **Owner manually redeploys OpenBao** with the complete `.env`, starting
+   the runner; verify `GET /health` inside the docker network, that the
+   running image matches the compose-pinned digest, and that `restic
+   version` matches the pinned version.
+6. **Owner (Backups side):** explicit zerobyte redeploy applies the merged
+   `provisioning.json` entries — `openbao-in-pi` repo (path `openbao`,
+   `isExistingRepository: false`; `restic init` runs on first apply with
+   the org password) and `openbao` volume (directory backend,
+   `/openbao-snapshots`) — then job + webhook header + Discord routing are
+   created in the UI (existing healthy destination; include filter
+   `/auto/*.snap` + `/auto/*.manifest.json` only, excluding markers, temp
+   files and parent-dir artifacts).
+7. **Verify and rehearse:** the read-only probe (`restic snapshots
+   --latest 1 --json`) succeeds against the new repo → **Backup now** test
+   → first real snapshot + manifest → quarterly **scratch restore
+   rehearsal** (runbook §6, owner-scheduled) → evidence recorded in
    `Backups/PROVISIONING.md`, same as the santa rollout.
 
 ## 5. Related but out of scope
