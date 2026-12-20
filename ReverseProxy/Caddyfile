@@ -73,6 +73,21 @@
 # BRICK TRACKER DEVELOPMENT
 :8090 {
     encode zstd gzip
+
+    # Exact-path public block for the backup snapshot hook. The approved
+    # caller is direct zerobyte → brick-tracker:5000 container traffic on
+    # caddy_public, which bypasses Caddy entirely; the public fallback is
+    # not approved — the brick endpoint is internal-only by contract, and
+    # this block must be live (merged AND a forceRecreate redeploy of
+    # Caddy) before the app endpoint activates. Respond 404 before
+    # reverse_proxy (respond sorts ahead of it in Caddy's default directive
+    # order) so the route is not publicly disclosed. Authcrunch v1.8.1
+    # embeds Caddy v2.11.9; a bare path token matches exactly this path
+    # only (query strings are ignored by the path matcher, so the ?x=1
+    # variant is blocked too) — no other API path is blocked.
+    @brick_snapshot_blocked path /api/v1/backup/snapshot
+    respond @brick_snapshot_blocked 404
+
     reverse_proxy brick-tracker:5000 {
         header_up X-Forwarded-Proto https
         header_up X-Forwarded-Host {host}
@@ -82,6 +97,21 @@
 # BRICK-STAGING TRACKER DEVELOPMENT
 :8089 {
     encode zstd gzip
+
+    # Exact-path public block for the backup snapshot hook. The approved
+    # caller is direct zerobyte → brick-tracker-preprod:5173 container
+    # traffic on caddy_public, which bypasses Caddy entirely; the public
+    # fallback is not approved — the brick endpoint is internal-only by
+    # contract, and this block must be live (merged AND a forceRecreate
+    # redeploy of Caddy) before the app endpoint activates. Respond 404
+    # before reverse_proxy (respond sorts ahead of it in Caddy's default
+    # directive order) so the route is not publicly disclosed. Authcrunch
+    # v1.8.1 embeds Caddy v2.11.9; a bare path token matches exactly this
+    # path only (query strings are ignored by the path matcher, so the
+    # ?x=1 variant is blocked too) — no other API path is blocked.
+    @brick_snapshot_blocked path /api/v1/backup/snapshot
+    respond @brick_snapshot_blocked 404
+
     reverse_proxy brick-tracker-preprod:5173 {
         header_up X-Forwarded-Proto https
         header_up X-Forwarded-Host {host}
