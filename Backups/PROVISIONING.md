@@ -109,7 +109,7 @@ policy is ever changed back (or to any auto-redeploy mode), the
 apply-is-gated warning returns and further merges of provisioning changes
 must be re-gated the same way.
 
-### The owner-apply step — performed 2026-12-20 by the approved operator
+### The owner-approved apply step — performed 2026-12-20 by the approved operator
 
 Apply is the explicit owner step — a manual Arcane gitops sync +
 zerobyte project redeploy/recreate — followed by runtime/health checks and
@@ -304,8 +304,9 @@ browser UI**):
    (first-run evidence above).
 
 API key used for the job/task calls: the short-lived zerobyte admin key
-held in OpenBao (KV path `secret/tooling/zerobyte-admin`), granting a
-temporary single-path super-operator grant, sent as `X-API-Key`. **As of
+held in OpenBao at `secret/tooling/zerobyte-admin`, read by the approved
+operator under the temporary single-path super-operator grant and sent as
+`X-API-Key`. **As of
 2026-12-20 the owner has NOT yet revoked this key in zerobyte Settings** —
 the KV entry and the temporary grant remain in place pending revocation
 (cleanup must not be claimed until the owner confirms revocation). The
