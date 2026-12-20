@@ -1,11 +1,10 @@
-# Cloudflare tunnel — LOCALLY-MANAGED ingress (this git file = runtime truth).
-# Applied by the standard Arcane gitops sync + ReverseProxy project redeploy;
-# once the tunnel runs without --token (see TUNNEL.md), the Cloudflare
-# dashboard ingress is no longer read and this file is the source of truth.
-#
-# Route list finalized against the live Zero Trust dashboard ingress
-# (owner-provided, 2026-12-20). This migration is pure adoption of existing
-# behavior — every route below is already live.
+# Cloudflare tunnel — locally-managed runtime ingress config. This git file
+# is the source of truth: cloudflared reads it at /etc/cloudflared/config.yml
+# (mounted read-only from ./cloudflared). It is applied by the Arcane gitops
+# sync of the ReverseProxy project + redeploy. The http_status:404 catch-all
+# stays LAST; every service targets a Caddy site port from
+# ReverseProxy/Caddyfile (the validate workflow checks this).
+# See ReverseProxy/TUNNEL.md.
 tunnel: 7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e
 credentials-file: /etc/cloudflared/7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e.json
 
