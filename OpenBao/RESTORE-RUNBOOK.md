@@ -5,6 +5,39 @@ state, rollout plan). **This runbook is documentation only** — nothing here ha
 been executed against the live server. Restore work is owner-run; automation
 never restores.
 
+**Implementation status (2026-12-20):** the snapshot-runner implementation PR
+exists but is **unmerged and unapplied** (see BACKUP-DESIGN.md §0). The restore
+procedures below are unchanged and remain owner-run with root. Standing gates
+and rules that the implementation does not change:
+
+- **Escrow first.** The off-host escrow LOCATION for `init-keys.json` (Shamir
+  shares + root token) and the restic password is **deferred and mandatory**:
+  no merge/apply of the implementation PR until the owner supplies it, and no
+  restore can succeed without the original shares — escrow is what makes a
+  host loss survivable.
+- **`OPENBAO_SOURCE_COMMIT` at every snapshot.** The owner sets it to the
+  exact Arcane `lastSyncCommit` after a sync confirms that commit and before
+  EVERY config/kit redeploy (§3 below); the runner fails closed when it is
+  unset. On the restore side the rule is the mirror image: config/compose and
+  kit expectations come from the manifest's exact `source_git_commit` —
+  **never local git HEAD, never today's main** (§2, §3).
+- **Quarterly scratch rehearsal (§6):** deferred — owner-scheduled, not run
+  yet. The runbook's procedures are rehearsed only in a scratch target.
+- **Read-first capability test:** the backup AppRole ships read-only; `sudo`
+  on the snapshot path is granted only if a future owner-approved capability
+  test proves it required (BACKUP-DESIGN.md §3.4). No restore capability is
+  ever granted to automation; root stays owner-run.
+- **Restic integrity-check job for the new `openbao-in-pi` repo:** deferred
+  while JobScheduler is stopped (BACKUP-DESIGN.md §1.5/§5).
+- **Official raft snapshot only, never a live raft data-dir copy** (§5.3
+  cold-copy path is the documented last resort, taken while stopped);
+  the webhook is internal-only; the preserved pre-cutover artifacts
+  (`openbao-pre-arcane-20261219T121520Z.snap`, `compose-pre-arcane.yaml`) are
+  never touched by the runner's prune or the zerobyte include filter; and
+  every restore runs the §4a credential-reconciliation pass. Alerting gaps
+  are accepted as designed (BACKUP-DESIGN.md §3.7): a simultaneous runner +
+  zerobyte failure silences both paths.
+
 ## 0. Safety rules (read first)
 
 - **Never print, log, or commit secret material.** Root token and unseal keys

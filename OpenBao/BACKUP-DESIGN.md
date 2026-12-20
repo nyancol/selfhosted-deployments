@@ -1,13 +1,68 @@
 # OpenBao platform backup design
 
-**Design only.** Nothing in this document has been applied: no compose change, no
-policy/role created, no schedule, no retention setting, no redeploy, no restore.
-Owner-approved for design on 2026-12-20. Implementation follows only after the
-owner decisions in the last section are answered.
+**Design owner-approved 2026-12-20.** An **implementation PR has been prepared
+(unmerged, unapplied)** — see §0 below for exactly what it contains and which
+gates remain. Nothing is applied: no compose change deployed, no policy/role
+created, no schedule, no retention setting, no redeploy, no restore, no
+zerobyte resource created, and no bootstrap executed.
 
 Companion document: [`RESTORE-RUNBOOK.md`](RESTORE-RUNBOOK.md) (restore procedures
 plus the scratch-restore rehearsal plan). Backups-side context:
 [`../Backups/PROVISIONING.md`](../Backups/PROVISIONING.md).
+
+---
+
+## 0. Implementation status (2026-12-20): PR prepared — nothing applied
+
+The implementation PR (branch `nyancol/openbao-backup-impl`, fresh from
+`origin/main` at `cf79e15`) adds the code and desired state for this design;
+**every apply step remains an explicit owner action**:
+
+| Piece | File(s) | State |
+| --- | --- | --- |
+| Snapshot runner | `OpenBao/snapshot-runner/runner.py` (stdlib only) + `test_runner.py` (unittest, fake OpenBao/restic/Discord) | code + tests only; not deployed |
+| Image | `OpenBao/snapshot-runner/Dockerfile` (base pinned by digest, restic v0.20.0 double-checksum-verified) + `BUILD.md` (build/verify procedure + release-note brief) | built and verified locally; compose pins the built digest |
+| Compose service | `OpenBao/compose.yaml` (`snapshot-runner`, digest-referenced image, `${OPENBAO_SOURCE_COMMIT:?}` required interpolation, metadata inventory enabled, freshness inputs) | desired state; applies only with the owner's manual redeploy |
+| Env contract | `OpenBao/.env.sample` (names only — never a real `.env`) | documentation |
+| AppRole kit | `OpenBao/openbao/backup/` (read-only snapshot policy + metadata-names-only inventory grants, role 15m/30m/30d, idempotent bootstrap via `lib.sh`) | kit only; bootstrap NOT executed, no credentials generated |
+| Zerobyte desired state | `Backups/provisioning.json` (`openbao-in-pi` rest repo, `openbao` directory volume) + `Backups/compose.yaml` (read-only `/openbao-snapshots` mount, `WEBHOOK_ALLOWED_ORIGINS` gains `http://openbao-snapshot:8080`) | desired state; applies only with an explicit owner zerobyte redeploy; the backup job itself is NOT created |
+| Docs | this file, [`RESTORE-RUNBOOK.md`](RESTORE-RUNBOOK.md), [`../Backups/PROVISIONING.md`](../Backups/PROVISIONING.md) | status + gates |
+
+### Hard gates — do not merge/apply until all are satisfied
+
+1. **Escrow location (deferred, mandatory).** The owner must supply the
+   non-secret escrow LOCATION for off-host copies of `init-keys.json`
+   (unseal shares + root token) and the restic password before this PR may be
+   merged or applied. The PR deliberately does not invent a location and does
+   not create any escrow copy.
+2. **Separate owner apply approval.** Even after merge, nothing deploys on
+   its own: the OpenBao and Backup projects run `redeployPolicy=never`, so
+   every apply is an explicit owner manual redeploy (§4), plus owner-run
+   bootstrap for the AppRole kit.
+3. **`OPENBAO_SOURCE_COMMIT` duty at every rollout.** Before EVERY
+   config/kit redeploy the owner sets `OPENBAO_SOURCE_COMMIT` in the OpenBao
+   deployment `.env` to the exact Arcane `lastSyncCommit` after a sync has
+   confirmed that commit. The runner fails closed (5xx, no file) when it is
+   unset/empty/invalid, and compose interpolation fails loudly on unset.
+   Never substitute local git HEAD or today's main (restore-side rule:
+   RESTORE-RUNBOOK.md §2).
+4. **Capability test before any `sudo`.** The kit ships read-only; `sudo` on
+   `sys/storage/raft/snapshot` is added only if the owner-approved rollout
+   capability test proves the save fails without it (§3.4).
+5. **Job creation is a future owner-approved step.** The zerobyte job,
+   webhook header and Discord routing are documented as future settings
+   (§3.8) — none are created by this PR.
+6. **Restic integrity-check job deferred** while JobScheduler is stopped
+   (§1.5/§5); **quarterly scratch rehearsal** deferred to owner scheduling
+   (runbook §6).
+
+Standing invariants unchanged by the implementation: official raft snapshot
+mechanism only (never copies of live raft data files), internal-only webhook
+(no published ports, no Caddy route), no root automation (root stays
+owner-run), the preserved pre-cutover artifacts in the parent backups dir are
+never matched by the runner's prune or the job include filter, every restore
+needs the §4a credential-reconciliation pass, and the alerting gaps of §3.7
+(correlated runner+zerobyte failure silences both paths) are accepted.
 
 ---
 
@@ -446,19 +501,23 @@ path "sys/storage/raft/snapshot" {
   capabilities = ["read"]
 }
 
-# OPT-IN for the snapshot metadata manifest (§3.3a, owner decision 11):
-# metadata NAMES only — KV metadata reads carry no secret values, and the
-# AppRole list is names only. SHIPS COMMENTED OUT; uncomment only with the
-# owner's approval. Without it, the manifest simply omits the vault-content
-# inventory (it records "inventory": "not-granted") and the restore falls
-# back to the kit state at the manifest's source_git_commit plus the
-# owner's App Factory operation reports (RESTORE-RUNBOOK.md §2).
-# path "secret/metadata/*" {
-#   capabilities = ["list", "read"]
-# }
-# path "auth/approle/role" {
-#   capabilities = ["list"]
-# }
+# Metadata-names-only inventory grant — OWNER-APPROVED 2026-12-20 (decision 11)
+# and shipped enabled in the implementation PR: the manifest carries KV
+# metadata NAMES/version counts to depth 2 and AppRole role NAMES only. KV
+# metadata carries no secret values; no secret/data/* path is granted, ever.
+# (The runner also honors OPENBAO_METADATA_INVENTORY: disabled → the manifest
+# records "inventory": "not-granted" and the restore falls back to the kit
+# state at the manifest's source_git_commit plus the owner's App Factory
+# operation reports — RESTORE-RUNBOOK.md §2.)
+path "secret/metadata" {
+  capabilities = ["list"]
+}
+path "secret/metadata/*" {
+  capabilities = ["list", "read"]
+}
+path "auth/approle/role" {
+  capabilities = ["list"]
+}
 ```
 
 `roles/openbao-backup.json`:
@@ -634,7 +693,10 @@ both OpenBao and Backup projects run `redeployPolicy=never`:
    (recommended) or run unauthenticated on the internal network only.
 5. **Escrow:** method for off-host copies of `init-keys.json`
    (unseal shares + root token) and the restic password — must exist
-   somewhere a host or Pi loss cannot destroy.
+   somewhere a host or Pi loss cannot destroy. **2026-12-20: the method is
+   DEFERRED by the owner and is now a mandatory gate — the implementation PR
+   must not be merged or applied until the owner supplies the non-secret
+   escrow LOCATION (the PR invents none and creates no escrow copy).**
 6. **Snapshot capability:** start from the read-only policy; grant `sudo`
    on `sys/storage/raft/snapshot` only if the rollout capability test proves
    the save fails without it — confirm this staged approach and record the
@@ -655,10 +717,11 @@ both OpenBao and Backup projects run `redeployPolicy=never`:
     `JobScheduler/.restic_pass`), and the **`.gitignore` rule covering
     local restic repository passwords is merged** on `main`. No open
     decision remains. Values were never read for this finding.
-11. **Manifest inventory grant:** approve the opt-in policy block (§3.4) so
-    the runner's manifest can include the KV metadata-name tree and AppRole
-    role-name list (names/counts only, never values) — or keep the kit
-    snapshot-only and accept that the manifest records
-    `"inventory": "not-granted"`, with the restore falling back to the kit
-    state at `source_git_commit` plus the owner's App Factory operation
-    reports.
+11. **Manifest inventory grant — approved 2026-12-20:** the metadata-names-only
+    policy block (§3.4) is approved and ships enabled in the implementation PR
+    (`OPENBAO_METADATA_INVENTORY=enabled` in the compose example; the runner
+    records KV metadata names/version counts to depth 2 and AppRole role names
+    only, never values, with bounded recursion). The runner-side opt-out stays:
+    when disabled or ungranted the manifest records `"inventory": "not-granted"`,
+    with the restore falling back to the kit state at `source_git_commit` plus
+    the owner's App Factory operation reports.
