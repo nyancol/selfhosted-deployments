@@ -49,7 +49,21 @@ services:
       # 60s is the upstream default and the santa operator's minimum; the
       # verified hook run took 25ms and the first job run succeeded within
       # the timeout.
-      - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000,http://openbao-snapshot:8080,http://brick-tracker:5000
+      # Places origin (desired, NOT applied — a merge file-syncs only under
+      # redeployPolicy=never; applies at the next owner-approved Backups
+      # redeploy): origin = the places container itself,
+      # http://places:5173 — service/container name `places` and internal
+      # port 5173 verified 2026-12-20 from the app repo (nyancol/
+      # 1001-restaurants origin/main: prod compose.yaml service `places`
+      # with container PORT equal to its Caddy target per the app's
+      # openspec ops-lifecycle spec + hermes.yaml
+      # port_assertion=container_PORT_equals_caddy_target_no_host_publish,
+      # not assumed; the compose 3000 default is overridden in prod).
+      # places and zerobyte already share caddy_public (the santa
+      # precedent: required shared network), so no extra_hosts or new
+      # network is needed. The schedule update it enables is gated in
+      # Backups/PROVISIONING.md (Places section).
+      - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000,http://openbao-snapshot:8080,http://brick-tracker:5000,http://places:5173
       - WEBHOOK_TIMEOUT=60
     networks:
       - caddy_public

@@ -64,9 +64,9 @@ backup job, a first manual snapshot and a scratch restore rehearsal
 followed the same day — evidence in the snapshot section below. The
 OpenBao platform backup itself was later **applied the same day** (2026-12-20
 — see the "OpenBao coverage" section below for the full evidence). Still
-explicitly open: revocation of the temporary zerobyte API key (see the apply
-record below), and the owner-deferred Santa 26-hour freshness probe (see the
-monitoring note below).
+explicitly open: the owner-deferred Santa 26-hour freshness probe (see the
+monitoring note below). The temporary zerobyte API key was since **revoked
+2026-12-20** (see the apply record below and the Places section).
 
 ### Live-policy status: merged state file-syncs automatically; apply requires a manual redeploy
 
@@ -215,13 +215,14 @@ verified **scheduleId 7 / destinationId 1** with `notifyOnStart=false`,
 Job outcome alerts are therefore current for **warning/failure**; start
 and success stay silent by configuration.
 
-**Still explicitly open:** revocation of the temporary zerobyte API key (see
-the apply record below — the OpenBao job's key is likewise pending owner
-revocation), and the owner-deferred Santa 26-hour freshness probe. The
+**Still explicitly open:** the owner-deferred Santa 26-hour freshness
+probe, and the OpenBao job's key revocation (the zerobyte admin key was
+**revoked 2026-12-20** — see the apply record below; the OpenBao job's key
+is likewise pending owner revocation). The
 OpenBao platform backup itself is **applied** (see the "OpenBao coverage"
 section above); its remaining gates are only the owner-scheduled quarterly
-scratch rehearsal and the API-key revocations. No token values are recorded
-anywhere in this repo.
+scratch rehearsal and the OpenBao job's key revocation. No token values are
+recorded anywhere in this repo.
 
 The owner chose to block the hook's public path at Caddy first, and that
 block is now **merged and live**: ReverseProxy PR #12 in this repository
@@ -322,10 +323,12 @@ browser UI**):
 API key used for the job/task calls: the short-lived zerobyte admin key
 held in OpenBao at `secret/tooling/zerobyte-admin`, read by the approved
 operator under the temporary single-path super-operator grant and sent as
-`X-API-Key`. **As of
-2026-12-20 the owner has NOT yet revoked this key in zerobyte Settings** —
-the KV entry and the temporary grant remain in place pending revocation
-(cleanup must not be claimed until the owner confirms revocation). The
+`X-API-Key`. **Revoked 2026-12-20:** the owner revoked this key in
+zerobyte Settings (recorded 2026-12-20 during the Places rollout prep —
+see the Places section; the earlier "not yet revoked" state stood until
+then). Any remaining OpenBao KV/grant cleanup stays its own owner-gated
+step, and no zerobyte API key is available for new API work until a fresh
+short-lived key is staged. The
 key value is never recorded anywhere in this repo; the Arcane provisioning
 apply itself used no zerobyte API key.
 
@@ -706,6 +709,141 @@ file is stale relative to the real ingress, not evidence of a broken brick
 route (the manifest's live verification of `:8090` and the prod health
 endpoint stands); recorded here as drift for the ReverseProxy owner, not
 changed.
+
+## Places entries (desired state: UPDATE of the existing UI-managed schedule — NOT applied; owner gates below)
+
+Places already has UI-managed backup coverage — created in the zerobyte
+UI, absent from `provisioning.json` by design (the 9-UI-managed-resources
+rule above): volume `places` (backend `directory`, path `/places-data`)
+backed by the read-only compose mount of the external volume
+`places_places-data` (owned by the places stack; confirmed in
+`compose.yaml`: `- places_places-data:/places-data:ro`, plus the
+`external: true` volumes entry — zerobyte never creates or writes it),
+repository `places-in-pi` (backend `rest`,
+`http://192.168.1.121:8000`, path `places` — never `places-data`), and
+schedule id 5 `places-backup-to-pi`: cron `15 03 * * *` Europe/Paris,
+`keepLast 10`, currently including the live `/app.db`, `/app.db-shm` and
+`/app.db-wal` as one crash-consistent set (the app repo's `hermes.yaml`
+documents the same contract). Nothing below changes any of that at
+runtime — this section records the **decided-but-unapplied** update.
+
+The owner ruled (item 65) that Places follows the santa/brick backup
+pattern, so the schedule is to be updated to the app-consistent snapshot
+method the santa rollout proved (zerobyte's fail-closed pre-backup
+webhook triggers the app's snapshot endpoint; any failure stops the
+backup before restic runs). Desired state for schedule id 5
+`places-backup-to-pi` — **not applied, no live zerobyte change made**:
+
+- **Cadence — confirmed (owner, item 65):** the schedule **keeps** the
+  existing `15 03 * * *` Europe/Paris (03:15) — no move to the santa
+  job's `40 03 * * *` slot (openbao runs 03:10, santa 03:40; the owner
+  answered the keep-vs-align question with "keep").
+- **Retention:** `keepLast 10` (unchanged).
+- **Include:** ONLY the staging snapshot artifact `/app-snapshot.db`
+  (relative to `/places-data`) — the webhook's atomic snapshot artifact,
+  santa pattern. **Confirmed contract** (nyancol/1001-restaurants PR #78,
+  branch `feat/backup-snapshot-hook`): the endpoint writes
+  `/data/app-snapshot.db` inside the places container, which is
+  `/app-snapshot.db` at the root of zerobyte's read-only `/places-data`
+  mount — exactly the expected shape recorded when this section was
+  written. Places has **no media/uploads content**, so the include set is
+  the snapshot file alone (unlike santa, which also includes `/ads`).
+- **Exclude:** the live `/app.db`, `/app.db-wal`, `/app.db-shm`
+  (`/places-data/app.db*`) — a plain file copy of a live SQLite database
+  is NOT application-consistent (transactions can sit only in the WAL);
+  never snapshotted directly, exactly the santa rule.
+- **Pre-backup webhook:** `POST http://places:5173/api/v1/backup/snapshot`
+  with `Authorization: Bearer` — origin verified 2026-12-20 from the app
+  repo (nyancol/1001-restaurants origin/main): prod `compose.yaml`
+  service `places` with the container `PORT` equal to its Caddy target
+  (`places:5173`) per the app's ops spec and `hermes.yaml`
+  (`port_assertion: container_PORT_equals_caddy_target_no_host_publish`;
+  the compose `PORT` default of 3000 is overridden in prod — verified,
+  not assumed), then **confirmed against the live container** by a
+  read-only `docker inspect` of prod (PORT=5173, HOST=0.0.0.0, network
+  alias `places` on `caddy_public`) after the app worker's initial
+  `http://places:3000` report was settled — `http://places:5173` stands.
+  Zerobyte and places already share `caddy_public` (the
+  santa precedent: required shared network), so no `extra_hosts` or new
+  network is needed. The secret is staged app-side in OpenBao
+  `secret/places/prod/backup` (santa pattern: KV version 1, field
+  `hook_secret`; exact field name follows the endpoint contract when it
+  lands) and injected into the job header via the approved
+  secret-handling flow — never into git, compose, provisioning.json or
+  logs (zerobyte stores hook header values as plaintext).
+- **Retries:** `maxRetries 2` / `retryDelay 15` (santa precedent).
+- `WEBHOOK_TIMEOUT=60` stays (upstream default; re-measure against the
+  real snapshot before relying on it — santa's ran in 25 ms).
+- The preprod preview volume (`places-preprod_places-preprod-data`) stays
+  **not backed up** — disposable, reseedable preview slot, never a
+  restore source or target for prod (the app repo's `hermes.yaml`
+  excludes it too).
+
+How the update happens: **jobs/schedules are UI/API-managed in zerobyte
+v0.46.0** (not provisioning-file-supported), so this is deliberately NOT
+a `provisioning.json` change. The channel is **decided (owner, item
+65)**: a **fresh short-lived zerobyte API key** — the owner stages it in
+OpenBao, the coordinator updates the job via the zerobyte API and
+verifies by read-back, and the owner revokes the key afterwards (the
+santa/brick one-key pattern). The temporary zerobyte admin key used for
+the santa and OpenBao rollouts was **revoked 2026-12-20** and is NOT
+available for this — a fresh one is required (its santa-section record
+below is updated to match).
+
+The webhook origin env is already prepared as desired state in
+`compose.yaml`: `WEBHOOK_ALLOWED_ORIGINS` gains `http://places:5173` —
+applied only by an explicit owner-approved Backups redeploy
+(`redeployPolicy=never`: a merge file-syncs only, no redeploy; verified
+files-only behavior for this project). The matching public-side Caddy 404
+block on both places sites is proposed in this same PR
+(`ReverseProxy/PLACES-HOOK-BLOCK.md`, santa PR #12 / brick PR #22
+pattern) and must be **live** — a forceRecreate redeploy, not just a
+merge — before the app endpoint activates.
+
+### Owner gates (in order)
+
+1. **This PR merges** — files only, nothing applies (Backups
+   `redeployPolicy=never` is verified files-only; the places Arcane
+   project's redeploy behavior is NOT files-only-verified, so every
+   redeploy anywhere in this rollout stays an explicit owner step).
+2. **ReverseProxy forceRecreate redeploy** (owner-approved): a merge does
+   not make the Caddy block live — the santa rollout showed a default
+   redeploy did NOT recreate Caddy (bind-mounted config, compose config
+   unchanged); the santa block went live only through forceRecreate.
+3. **Live block verification:** public zero-byte 404 for
+   `/api/v1/backup/snapshot` including the `?x=1` variant on both places
+   sites (`:8092`, `:8093`), other paths still proxied.
+4. **App endpoint ordering:** the app-side endpoint PR
+   (nyancol/1001-restaurants) activates (merge/deploy/enable) only after
+   gate 3 passes — the block must be live before the hook path exists.
+5. **Backups manual redeploy** (owner-approved): lands
+   `http://places:5173` in the running `WEBHOOK_ALLOWED_ORIGINS` — the
+   merge itself only file-syncs.
+6. **Update channel — DECIDED (owner, item 65):** a fresh short-lived
+   zerobyte API key — the owner stages it in OpenBao, the coordinator
+   updates the job via the zerobyte API and verifies by read-back, the
+   owner revokes it afterwards (santa/brick one-key pattern). The
+   santa-rollout admin key was revoked 2026-12-20 and is not available,
+   so the fresh key is required.
+7. **Schedule time — DECIDED (owner, item 65):** the job **keeps**
+   `15 03 * * *` Europe/Paris (03:15), `keepLast 10` unchanged — no
+   03:40 realignment.
+8. **Staging path — CONFIRMED (1001-restaurants PR #78 contract):** the
+   endpoint writes `/data/app-snapshot.db` (== `/app-snapshot.db` at the
+   `/places-data` mount root); the include set is that snapshot file
+   alone — places has no media/uploads — with the live
+   `app.db`/`-wal`/`-shm` excluded. No further path reconciliation is
+   pending.
+9. **Schedule update executed** (id 5 `places-backup-to-pi`) exactly as
+   decided, with read-back verification recorded at the time; verify the
+   schedule's Discord warning/failure assignment then (destination id 1,
+   santa pattern — not assumed here).
+10. **First snapshot:** manual Backup-now run; verify the snapshot
+    contains only the staging artifact — no live `app.db`/`-wal`/`-shm`.
+11. **Scratch restore rehearsal:** restore into an empty temp volume,
+    `PRAGMA integrity_check` ok, `/api/health` db ok on a scratch
+    container, prod untouched — santa precedent; only then is
+    `rehearsed: true` claimable.
 
 ## Behavior and rollback
 
