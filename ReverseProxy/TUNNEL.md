@@ -84,19 +84,12 @@ Never touch containers from the git checkout; deploys happen only via Arcane.
    no longer consumed by compose, but it is the recovery/decode source if the
    credentials file is ever lost.
 
-4. **One-time DNS prerequisites in the Cloudflare dashboard** (independent of
-   the switch, can be done before or after): in local mode cloudflared does
-   **not** auto-create DNS routes. Each new hostname needs a one-time
-   **proxied CNAME** to
-   `7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e.cfargotunnel.com`:
-
-   - `brique-staging.patates.club`
-   - `places.patates.club`
-   - `places-staging.patates.club`
-   - `santa.patates.club`
-   - `santa-staging.patates.club`
-
-   `brique.patates.club` already has its CNAME — do not recreate it.
+4. **DNS — nothing to do.** All 13 hostnames already have proxied CNAMEs to
+   `7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e.cfargotunnel.com` from the
+   dashboard era; they keep working unchanged in local mode. (Local mode
+   does not auto-create DNS routes, so any **future new hostname** added to
+   `config.yml` will need a one-time proxied CNAME created in the Cloudflare
+   DNS dashboard — the only DNS interaction left after the switch.)
 
 5. **Arcane gitops sync of the ReverseProxy project**, then **redeploy** (the
    standard flow). This applies the new compose (no `--token`, credentials
@@ -109,39 +102,51 @@ Never touch containers from the git checkout; deploys happen only via Arcane.
 
 ## Verification checklist (per hostname)
 
-For every route below: `curl` it and expect the app's normal response
-(HTTP 200, or 30x to a login). **502/530 or a wrong app** means the route
-does not match reality — fix `config.yml` in git (PR) and resync/redeploy.
+**Baseline before the switch (coordinator curl, 2026-12-20):** the prod
+hostnames `brique`, `places` and `santa` return 200; the three staging
+hostnames return **502** because the preprod containers are currently
+**stopped** — pre-existing and unrelated to the migration. Do not blame the
+switch for those 502s; they should stay identical before and after (and
+clear when the preprod containers are started again).
+
+For every route below: `curl` it and compare against that baseline —
+the response must be **the same as before the switch** (200, or 502 for the
+stopped preprod stacks). **Anything that changed** (a wrong app, a new 5xx,
+a 530) means the route does not match reality — fix `config.yml` in git
+(PR) and resync/redeploy.
 
 ```sh
-for h in photos pocketid arcane vw backup budget timeline brique \
-         brique-staging places places-staging santa santa-staging; do
+for h in photos pocketid arcane vw backup budget brique timeline \
+         places-staging places santa-staging santa brique-staging; do
   printf '%-30s %s\n' "$h.patates.club" \
     "$(curl -s -o /dev/null -w '%{http_code}' "https://$h.patates.club")"
 done
 ```
 
-| # | hostname | Caddy port | app behind it | note |
-|---|----------|-----------|---------------|------|
-| 1 | photos.patates.club | 8080 | immich-server:2283 | existing |
-| 2 | pocketid.patates.club | 8081 | pocket-id:1411 | existing |
-| 3 | arcane.patates.club | 8082 | arcane:3552 | existing |
-| 4 | vw.patates.club | 8084 | vaultwarden:80 | existing |
-| 5 | backup.patates.club | 8085 | actual_server:5006 | existing — pending finalization against the live dashboard list (suspect: 8085 is ActualBudget) |
-| 6 | budget.patates.club | 8086 | zerobyte:4096 | existing — pending finalization |
-| 7 | timeline.patates.club | 8087 | dawarich_app:3000 | existing |
-| 8 | brique.patates.club | 8090 | brick-tracker:5000 | new route (prod); CNAME already exists |
-| 9 | brique-staging.patates.club | 8089 | brick-tracker-preprod:5173 | new route |
-| 10 | places.patates.club | 8093 | places:5173 | new route |
-| 11 | places-staging.patates.club | 8092 | places-staging:5173 | new route |
-| 12 | santa.patates.club | 8095 | santa:3000 | new route |
-| 13 | santa-staging.patates.club | 8094 | santa-staging:3000 | new route |
-| — | (any other hostname) | — | — | `http_status:404` catch-all must stay LAST |
+Route list finalized against the live dashboard ingress (owner-provided,
+2026-12-20). Every route is already live — the migration adopts existing
+behavior with zero new routes:
 
-The existing entries are untouched in this PR until the owner's live
-dashboard ingress list arrives — `config.yml` becomes runtime truth at the
-switch, so it must match reality exactly by then (see the header comment in
-the file).
+| # | hostname | Caddy port | app behind it |
+|---|----------|-----------|---------------|
+| 1 | photos.patates.club | 8080 | immich-server:2283 |
+| 2 | pocketid.patates.club | 8081 | pocket-id:1411 |
+| 3 | arcane.patates.club | 8082 | arcane:3552 |
+| 4 | vw.patates.club | 8084 | vaultwarden:80 |
+| 5 | backup.patates.club | 8086 | zerobyte:4096 |
+| 6 | budget.patates.club | 8085 | actual_server:5006 |
+| 7 | brique.patates.club | 8090 | brick-tracker:5000 |
+| 8 | timeline.patates.club | 8087 | dawarich_app:3000 |
+| 9 | places-staging.patates.club | 8092 | places-staging:5173 |
+| 10 | places.patates.club | 8093 | places:5173 |
+| 11 | santa-staging.patates.club | 8094 | santa-staging:3000 |
+| 12 | santa.patates.club | 8095 | santa:3000 |
+| 13 | brique-staging.patates.club | 8089 | brick-tracker-preprod:5173 |
+| — | (any other hostname) | — | `http_status:404` catch-all, LAST |
+
+Note the two stale-file corrections the live list exposed: `backup` goes to
+8086 (zerobyte) and `budget` to 8085 (ActualBudget) — the repo file had
+them crossed.
 
 ## Rollback
 
