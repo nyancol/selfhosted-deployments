@@ -585,7 +585,7 @@ encrypted copy, non-secret LOCATION deferred, §6):
 
 | Alert | Producer | Path | Covers |
 | --- | --- | --- | --- |
-| **Failure** | zerobyte `failure` event on the openbao job | zerobyte Discord destination (native type; owner creates it once in the UI, webhook URL never in git) | snapshot endpoint down/timeout/5xx, runner container down (pre-webhook fails → job fails), restic failure, Pi unreachable, vault sealed (job fails) |
+| **Failure** | zerobyte `failure` event on the openbao job | zerobyte Discord destination — native type; existing healthy Discord destination id 1 reused (webhook URL never in git) | snapshot endpoint down/timeout/5xx, runner container down (pre-webhook fails → job fails), restic failure, Pi unreachable, vault sealed (job fails) |
 | **Freshness (primary)** | runner freshness loop reading the **restic snapshot index of `openbao-in-pi`** (read-only) | Discord webhook URL from the OpenBao deployment `.env` | schedule silently not firing, zerobyte process down (its own alerting dies with it), job disabled/removed, Pi up but the chain dead, **and any case where local artifacts exist but successful restic snapshots stopped** — the local-age-only design would have stayed green here |
 | **Freshness (secondary)** | the same loop, as alert context | same | newest `auto/openbao-*.snap` mtime reported alongside, distinguishing "runner produced nothing" from "restic chain failed after a good snapshot" |
 
