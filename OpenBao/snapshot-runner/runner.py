@@ -7,13 +7,17 @@ Webhook-driven sidecar for the OpenBao compose stack. Behavior contract
 - POST /snapshot  — bearer-authenticated (constant-time compare; 401 missing,
   403 mismatch). Requires a nonempty OPENBAO_SOURCE_COMMIT (40 or 64 hex) and
   the AppRole pair; fails closed with a generic 5xx BEFORE any file is created
-  when unset/invalid. Logs in via AppRole, streams the official
-  GET /v1/sys/storage/raft/snapshot to a temp file in <SNAPSHOTS_DIR>/auto
-  (cross-host redirects refused), fsyncs file+dir, renames atomically to mode
-  0600, verifies nonempty gzip magic, computes size/SHA-256, writes the
-  non-secret .manifest.json sidecar, prunes exact runner-generated pairs
-  inside auto/ only, revokes the token in finally, and answers 200 with
-  non-secret metadata only.
+  when unset/invalid. Logs in via AppRole (JSON content type), streams the
+  official GET /v1/sys/storage/raft/snapshot to a temp file in
+  <SNAPSHOTS_DIR>/auto (cross-host redirects refused), fsyncs file+dir, renames
+  atomically to mode 0600 in an auto/ dir enforced to 0700, verifies nonempty
+  gzip magic, computes size/SHA-256, writes the non-secret .manifest.json
+  sidecar, prunes exact runner-generated pairs inside auto/ only, revokes the
+  token, and only then answers 200 with non-secret metadata. The whole
+  snapshot/prune critical section is serialized: concurrent POSTs produce
+  distinct valid pairs or a clean 5xx. Every failure after the .snap rename
+  (manifest, inventory, prune, revoke, response) removes that run's unacked
+  pair — never older ones; a revoke failure is a generic 5xx, never a 200.
 - GET /health     — 200, no sensitive data.
 - Any other route/method fails closed (404/405); errors are generic 5xx and
   never include exception text, tokens, credentials or URLs.
@@ -25,8 +29,10 @@ result, an old snapshot, a parse error or a probe failure is STALE, never
 fresh. After STALE_AFTER_HOURS it posts a generic warning to the Discord
 webhook URL from env, deduplicated by a mode-0600 marker inside auto/
 (excluded from backups by the zerobyte include filter), re-alerting every
-REPEAT_ALERT_HOURS while stale, and sends one recovery message when fresh
-again. The webhook URL and response bodies are never logged.
+REPEAT_ALERT_HOURS while stale, and on recovery it clears the marker only
+after the recovery POST succeeds (a failed POST retains the marker for
+retry). Discord posts use the same cross-host-redirect-protected opener as
+the OpenBao calls; the webhook URL and response bodies are never logged.
 
 Secret rules: AppRole credentials, webhook secret, restic password and the
 Discord webhook URL are read from env, used in memory only, never logged and
@@ -43,6 +49,7 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -173,10 +180,13 @@ class OpenBaoClient:
 
     def _request(self, path: str, token: str | None = None, data: bytes | None = None,
                  method: str = "GET", timeout: float | None = None):
-        req = urllib.request.Request(
-            self.cfg.bao_addr + path, data=data, method=method,
-            headers={"X-Vault-Token": token} if token else {},
-        )
+        headers = {"Accept": "application/json"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if token:
+            headers["X-Vault-Token"] = token
+        req = urllib.request.Request(self.cfg.bao_addr + path, data=data,
+                                     method=method, headers=headers)
         return _OPENER.open(req, timeout=timeout or self.cfg.http_timeout)
 
     def login(self) -> str:
@@ -198,14 +208,16 @@ class OpenBaoClient:
             raise RunnerError(500, ERR_GENERIC, "approle login returned no token")
         return token
 
-    def revoke_self(self, token: str) -> None:
-        """Revoke the token; best effort, generic logging only."""
+    def revoke_self(self, token: str) -> bool:
+        """Revoke the token. Returns True on success; generic logging only."""
         try:
             self._request("/v1/auth/token/revoke-self", token=token, data=b"",
                           method="POST", timeout=30)
             LOG.info("snapshot token revoked")
+            return True
         except Exception:
             LOG.error("snapshot token revoke failed")
+            return False
 
     def stream_snapshot(self, token: str):
         """Yield chunks of GET /v1/sys/storage/raft/snapshot.
@@ -304,7 +316,17 @@ class SnapshotStore:
         self.cfg = cfg
 
     def ensure_dirs(self) -> None:
-        os.makedirs(self.cfg.auto_dir, exist_ok=True)
+        """Create the runner's auto/ staging dir, enforced to mode 0700.
+
+        Only auto/ is ever chmod'ed — never the parent backups dir and never
+        the preserved pre-cutover artifacts.
+        """
+        os.makedirs(self.cfg.auto_dir, mode=0o700, exist_ok=True)
+        os.chmod(self.cfg.auto_dir, 0o700)  # enforce even if it pre-existed
+        mode = stat.S_IMODE(os.stat(self.cfg.auto_dir).st_mode)
+        if mode != 0o700:
+            raise RunnerError(500, ERR_MISCONFIGURED,
+                              "auto staging dir mode could not be enforced to 0700")
 
     def _fsync_dir(self, path: str) -> None:
         fd = os.open(path, os.O_RDONLY)
@@ -452,7 +474,14 @@ class ResticProbe:
         if not self.cfg.restic_repository or not self.cfg.restic_password:
             return {"fresh": False, "reason": "probe-unconfigured", "age_hours": None}
         cmd = [self.cfg.restic_binary, "snapshots", "--latest", "1", "--json"]
-        env = dict(os.environ)
+        # Minimal child environment: only required non-secret runtime variables
+        # plus the two restic inputs. Runner secrets (AppRole pair, snapshot
+        # webhook secret, Discord webhook URL, …) must never reach the child.
+        env = {}
+        for key in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL",
+                    "SSL_CERT_FILE", "SSL_CERT_DIR"):
+            if key in os.environ:
+                env[key] = os.environ[key]
         env["RESTIC_REPOSITORY"] = self.cfg.restic_repository
         env["RESTIC_PASSWORD"] = self.cfg.restic_password
         try:
@@ -498,7 +527,8 @@ class DiscordAlert:
             self.cfg.discord_webhook_url, data=body, method="POST",
             headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            # Same cross-host-redirect-protected opener as the OpenBao calls.
+            with _OPENER.open(req, timeout=15) as resp:
                 ok = 200 <= resp.status < 300
         except Exception:
             LOG.error("freshness alert post failed")  # no URL, no body, ever
@@ -528,12 +558,16 @@ def evaluate_freshness(cfg: Config, store: SnapshotStore, probe: ResticProbe,
     if result["fresh"]:
         if marker:
             age_txt = ("%.1fh" % result["age_hours"]) if result["age_hours"] is not None else "?"
-            alert.post("[openbao-backup] freshness RECOVERED: the restic freshness "
-                       "probe reports a recent snapshot again (newest snapshot %s old)."
-                       % age_txt)
-            store.clear_marker()
-            LOG.info("freshness recovered; recovery message sent")
-            return "recovered"
+            if alert.post("[openbao-backup] freshness RECOVERED: the restic freshness "
+                          "probe reports a recent snapshot again (newest snapshot %s old)."
+                          % age_txt):
+                store.clear_marker()
+                LOG.info("freshness recovered; recovery message sent")
+                return "recovered"
+            # Never report recovery (or lose the marker) on a failed POST:
+            # the next cycle retries the recovery message.
+            LOG.error("freshness recovery alert failed; marker retained for retry")
+            return "recovery-failed"
         return "fresh"
     # Stale (empty, old, parse error or probe failure) — never fresh.
     if marker is None:
@@ -652,6 +686,18 @@ class SnapshotHandler(BaseHTTPRequestHandler):
 
     # -- snapshot flow -------------------------------------------------------
 
+    @staticmethod
+    def _unlink_quiet(path: str) -> None:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+    def _cleanup_new_pair(self, ts: str) -> None:
+        """Remove ONLY this run's unacknowledged artifacts (never older pairs)."""
+        for name in ("openbao-%s.snap" % ts, "openbao-%s.manifest.json" % ts):
+            self._unlink_quiet(os.path.join(self.cfg.auto_dir, name))
+
     def _handle_snapshot(self) -> None:
         cfg = self.cfg
         auth = self._auth_status()
@@ -672,46 +718,65 @@ class SnapshotHandler(BaseHTTPRequestHandler):
         store = SnapshotStore(cfg)
         client = OpenBaoClient(cfg)
         store.ensure_dirs()
-        token = client.login()
+        token = None
+        revoke_attempted = False
         try:
-            ts = self._unique_ts()
-            snap_name = "openbao-%s.snap" % ts
-            snap_path = os.path.join(cfg.auto_dir, snap_name)
-            digest = hashlib.sha256()
-            size, sha_hex = store.atomic_write(snap_path, client.stream_snapshot(token),
-                                               digest)
-            if size == 0 or not store.verify_gzip_magic(snap_path):
-                self._unlink_quiet(snap_path)
-                raise RunnerError(500, ERR_GENERIC, "snapshot body failed validation")
-            manifest = {
-                "timestamp_utc": _ts_to_iso(ts),
-                "file": snap_name,
-                "size": size,
-                "sha256": sha_hex,
-                "source_git_commit": cfg.source_commit.lower(),
-                "inventory": client.collect_inventory(token),
-            }
-            store.write_manifest(manifest, ts)
-            prune = store.prune(cfg.keep_local)
-            LOG.info("snapshot written size=%d prune deleted=%d kept=%d skipped=%d",
-                     size, prune["deleted"], prune["kept"], prune["skipped"])
-            payload = {
-                "file": snap_name,
-                "size": size,
-                "sha256": sha_hex,
-                "source_git_commit": cfg.source_commit.lower(),
-            }
+            token = client.login()  # authentication stays outside the snapshot lock
+            with _SNAPSHOT_LOCK:
+                ts = self._unique_ts()
+                snap_name = "openbao-%s.snap" % ts
+                snap_path = os.path.join(cfg.auto_dir, snap_name)
+                digest = hashlib.sha256()
+                size, sha_hex = store.atomic_write(snap_path,
+                                                   client.stream_snapshot(token),
+                                                   digest)
+                if size == 0 or not store.verify_gzip_magic(snap_path):
+                    self._unlink_quiet(snap_path)
+                    raise RunnerError(500, ERR_GENERIC,
+                                      "snapshot body failed validation")
+                try:
+                    manifest = {
+                        "timestamp_utc": _ts_to_iso(ts),
+                        "file": snap_name,
+                        "size": size,
+                        "sha256": sha_hex,
+                        "source_git_commit": cfg.source_commit.lower(),
+                        "inventory": client.collect_inventory(token),
+                    }
+                    store.write_manifest(manifest, ts)
+                    prune = store.prune(cfg.keep_local)
+                    payload = {
+                        "file": snap_name,
+                        "size": size,
+                        "sha256": sha_hex,
+                        "source_git_commit": cfg.source_commit.lower(),
+                    }
+                    LOG.info("snapshot written size=%d prune deleted=%d kept=%d "
+                             "skipped=%d", size, prune["deleted"], prune["kept"],
+                             prune["skipped"])
+                except Exception:
+                    # Any failure after the .snap rename must leave no unpaired
+                    # new artifact behind: remove this run's snap and any new
+                    # manifest; older pairs are never touched.
+                    self._cleanup_new_pair(ts)
+                    raise
+                # Revoke BEFORE acknowledging: a revoke failure must produce a
+                # generic failure, never a 200, and no unacknowledged pair.
+                if not client.revoke_self(token):
+                    revoke_attempted = True
+                    self._cleanup_new_pair(ts)
+                    raise RunnerError(500, ERR_GENERIC, "token revocation failed")
+                revoke_attempted = True
+                try:
+                    self._json(200, payload)  # the single acknowledgment point
+                except Exception:
+                    self._cleanup_new_pair(ts)
+                    raise
         finally:
-            # The token is always revoked before anything is acknowledged.
-            client.revoke_self(token)
-        self._json(200, payload)
-
-    @staticmethod
-    def _unlink_quiet(path: str) -> None:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+            if token is not None and not revoke_attempted:
+                # Best-effort on earlier-failure paths only: never masks the
+                # original error (already logged by revoke_self).
+                client.revoke_self(token)
 
     def _unique_ts(self) -> str:
         for _ in range(5):
@@ -726,6 +791,13 @@ class SnapshotHandler(BaseHTTPRequestHandler):
 
 def _ts_to_iso(ts: str) -> str:
     return "%s-%s-%sT%s:%s:%sZ" % (ts[0:4], ts[4:6], ts[6:8], ts[9:11], ts[11:13], ts[13:15])
+
+
+# Serializes the complete snapshot/prune critical section: timestamp
+# allocation, artifact writes, prune and the acknowledgment all happen under
+# this lock so concurrent POSTs can never produce same-timestamp or
+# mismatched pairs. Authentication (AppRole login) stays outside it.
+_SNAPSHOT_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------------------

@@ -20,31 +20,32 @@ downloaded `restic_0.20.0_linux_amd64.bz2` against that SHA256SUMS, and prints
 `restic version` before installing. No package manager or mutable tag is
 involved for restic.
 
-## Build (reference build performed 2026-12-20)
+## Build (reference build performed 2026-12-20, post-review rebuild)
 
 ```bash
 cd OpenBao/snapshot-runner
 docker build -t openbao-snapshot-runner .
 docker images --no-trunc --format '{{.ID}}' openbao-snapshot-runner
-# reference build on this machine produced:
-#   sha256:e781a212e5c7ddfd1227ed1c91b0b67e762332f66d8d52e823e794e2dfd0cf42
+# reference build after the review-fix rebuild produced:
+#   sha256:8c229ebe79c0c6a49a8985c99d3bac33fbf8d8f8e3be310521cebb625dbbc7ee
 ```
 
-Verified during the reference build: `SHA256SUMS: OK`,
+Verified during the reference build(s): `SHA256SUMS: OK`,
 `restic_0.20.0_linux_amd64.bz2: OK`,
 `restic 0.20.0 compiled with go1.27.4 on linux/amd64`,
-`Python 3.12.16` inside the image, and a container smoke test
+`Python 3.12.16` inside the image, and container smoke tests
 (`GET /health` → 200 `{"status":"ok"}`; unauthenticated `POST /snapshot` →
-fail-closed 5xx; unknown route → 404).
+fail-closed 5xx; unknown route → 404; the compose healthcheck command exits 0
+against the running container).
 
 ## Reproducibility and verification procedure (homelab host)
 
 The build is **input-reproducible** and **content-verifiable**, but not
 bit-identical across rebuilds: plain `docker build` stamps layer creation
 times, so two builds of the same Dockerfile produce different final image IDs
-(the base-image layers and the download layer stay byte-identical — verified:
-the first five `RootFS` diff_ids match across rebuilds — while the
-mtime-carrying final layers differ). Therefore:
+(the pinned base image's layers are byte-identical every time — verified, see
+the diff_ids below — while the mtime-carrying final layers differ).
+Therefore:
 
 1. **Build once on the homelab host** from the synced tree (same Dockerfile,
    same pinned base digest, same restic args). The build aborts on any
@@ -55,12 +56,19 @@ mtime-carrying final layers differ). Therefore:
    reference build above as the starting value.
 3. **Verify the built image**:
    - `docker run --rm openbao-snapshot-runner@sha256:<digest> restic version`
-     → `restic 0.20.0 …` (matches the pinned release);
+     → `restic 0.20.0 compiled with go1.27.4 on linux/amd64` (matches the
+     pinned release);
    - build log shows `SHA256SUMS: OK` and `restic_0.20.0_linux_amd64.bz2: OK`;
    - `docker inspect --format '{{json .RootFS}}' openbao-snapshot-runner` —
-     the base layers must match the reference build
-     (`sha256:192ef72f…,sha256:598e4d69…,sha256:1b1599dc…,sha256:cb655d92…,sha256:83e1451c…`
-     for `python:3.12-alpine@sha256:3ed2b2d6…` + the wget layer);
+     the pinned base image's layers must appear first and byte-identical:
+     `sha256:192ef72f2d77ba1ab2ecf129e48326122398b53a3b67f8b5301e97c807a02eb3`,
+     `sha256:598e4d69afe217021cc623ba2b2a4387525952b9f43b77941546ee1a61928656`,
+     `sha256:1b1599dc694f277dd6152b33eb79ae86f5c2ac39336134d3a82cb7f4ab110a7e`,
+     `sha256:cb655d920ea195efa3cc78c11c5340f60b3c3f282d001a1ac35a8f1ee37b877f`,
+     `sha256:83e1451c2b5e3305fbaf90fe36d4d2768dd285c619e6add7c4cbc8576cc41a0a`
+     (these five diff_ids belong to `python:3.12-alpine@sha256:3ed2b2d6…` and
+     are identical across every build from that base; the remaining layers
+     carry build-time mtimes and legitimately differ between rebuilds);
    - `docker run --rm openbao-snapshot-runner@sha256:<digest> python3 --version`
      → `Python 3.12.16`.
 4. **Bit-identical alternative:** to transport one exact build instead of
@@ -95,8 +103,10 @@ possible later but is a deliberate, digest-changing bump.
   files rejected instead of silently targeting the current directory; swift
   backend password redacted from debug logs.
 - Enhancement: reduced in-memory index memory; JSON output for `prune`.
-- Toolchain: built with Go 1.26.10 (only relevant for source builds — we use
-  the released binary, checksum-verified).
+- Toolchain: the released linux_amd64 binary is compiled with **Go 1.27.4**
+  (verified in the built image); the 0.20.0 changelog requires Go 1.26.10+
+  only for building restic from source — irrelevant here since we use the
+  checksum-verified release binary.
 
 No migration steps: this is a fresh component; the restic repository is
 created later by zerobyte's provisioning apply (owner-approved step).

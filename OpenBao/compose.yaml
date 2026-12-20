@@ -35,7 +35,7 @@ services:
   # locally built image — see snapshot-runner/BUILD.md for the build/verify
   # procedure; never a mutable tag. Publishes no ports; internal-only.
   snapshot-runner:
-    image: openbao-snapshot-runner@sha256:e781a212e5c7ddfd1227ed1c91b0b67e762332f66d8d52e823e794e2dfd0cf42
+    image: openbao-snapshot-runner@sha256:8c229ebe79c0c6a49a8985c99d3bac33fbf8d8f8e3be310521cebb625dbbc7ee
     container_name: openbao-snapshot
     restart: unless-stopped
     depends_on:
@@ -75,6 +75,15 @@ services:
       - ./snapshot-runner/runner.py:/runner/runner.py:ro
       # Host backups dir (already exists, 0700): the runner alone writes auto/.
       - /home/yann/Documents/selfhosted-deployments-state/OpenBao/backups:/snapshots
+    # Stdlib-Python localhost check of the documented /health contract —
+    # no wget/curl dependency in the image; urlopen raising on a non-200 or
+    # connection failure marks the container unhealthy.
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,urllib.request; r = urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('LISTEN_PORT', '8080'), timeout=3); sys.exit(0 if r.status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     networks:
       - default                   # openbao_default — reaches openbao:8200
       - caddy_public              # reached BY zerobyte (pre-backup webhook)

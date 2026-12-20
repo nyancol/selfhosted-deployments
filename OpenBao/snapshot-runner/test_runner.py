@@ -20,6 +20,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -119,6 +120,12 @@ class FakeService:
     def record(self, method: str, path: str, fn):
         self.routes[(method, path)] = fn
 
+    def set_extra_headers(self, headers: dict) -> None:
+        """Replace the extra response headers (mutates the dict the server
+        object holds a reference to)."""
+        self.extra_headers.clear()
+        self.extra_headers.update(headers)
+
     @property
     def calls(self, ):
         return self.requests
@@ -190,9 +197,14 @@ def get_health(port: int, method: str = "GET", path: str = "/health"):
 def standard_openbao_routes(bao: FakeService, body: bytes = GZIP_BODY,
                             login_status: int = 200,
                             snapshot_status: int = 200,
-                            metadata: dict | None = None):
+                            metadata: dict | None = None,
+                            snapshot_delay: float = 0.0):
     """Install the usual OpenBao routes; metadata is the optional inventory map."""
     def login(rec):
+        # The fake now enforces the JSON contract instead of accepting
+        # everything: a missing/wrong content type must fail the login.
+        if "application/json" not in rec["headers"].get("Content-Type", ""):
+            return 415, b'{"error":"unsupported media type"}', None
         payload = json.loads(rec["body"].decode())
         assert payload["role_id"] == ROLE_ID and payload["secret_id"] == SECRET_ID
         return login_status, json.dumps(
@@ -201,6 +213,8 @@ def standard_openbao_routes(bao: FakeService, body: bytes = GZIP_BODY,
     def snapshot(rec):
         if rec["headers"].get("X-Vault-Token") != FAKE_TOKEN:
             return 403, b'{"error":"permission denied"}', None
+        if snapshot_delay:
+            time.sleep(snapshot_delay)
         return snapshot_status, body, "application/octet-stream"
 
     def revoke(rec):
@@ -243,8 +257,15 @@ def restic_snapshot_json(age_hours: float) -> bytes:
 
 
 def install_fake_restic(tmp: str, output: bytes, rc: int = 0) -> tuple[str, dict, str]:
-    """Create a fake `restic` executable; returns (bin_dir, env, argv_log_path)."""
+    """Create a fake `restic` executable; returns (bin_dir, env, argv_log_path).
+
+    The fake reads its own configuration from a file next to the executable
+    (the runner's minimal child environment deliberately passes no extra
+    variables), so the test also proves the child receives only allowlisted
+    environment variables.
+    """
     log_path = os.path.join(tmp, "restic-calls.log")
+    envlog_path = os.path.join(tmp, "restic-env.log")
     out_path = os.path.join(tmp, "restic-out.txt")
     rc_path = os.path.join(tmp, "restic-rc.txt")
     with open(out_path, "wb") as f:
@@ -257,18 +278,22 @@ def install_fake_restic(tmp: str, output: bytes, rc: int = 0) -> tuple[str, dict
     with open(script_path, "w") as f:
         f.write(
             "#!/bin/sh\n"
-            'echo "$@" >> "$FAKE_RESTIC_LOG"\n'
+            'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
+            '. "$here/config"\n'
+            'echo "$@" >> "$FAKE_LOG"\n'
             'printf "restic_password_set=%s\\n" '
-            '"$([ -n "$RESTIC_PASSWORD" ] && echo yes || echo no)" >> "$FAKE_RESTIC_LOG"\n'
+            '"$([ -n "$RESTIC_PASSWORD" ] && echo yes || echo no)" >> "$FAKE_LOG"\n'
             'printf "restic_repo_set=%s\\n" '
-            '"$([ -n "$RESTIC_REPOSITORY" ] && echo yes || echo no)" >> "$FAKE_RESTIC_LOG"\n'
-            'cat "$FAKE_RESTIC_OUT"\n'
-            'exit "$(cat "$FAKE_RESTIC_RC")"\n'
+            '"$([ -n "$RESTIC_REPOSITORY" ] && echo yes || echo no)" >> "$FAKE_LOG"\n'
+            'env > "$FAKE_ENVLOG"\n'
+            'cat "$FAKE_OUT"\n'
+            'exit "$(cat "$FAKE_RC")"\n'
         )
     os.chmod(script_path, 0o755)
-    env = {"FAKE_RESTIC_LOG": log_path, "FAKE_RESTIC_OUT": out_path,
-           "FAKE_RESTIC_RC": rc_path}
-    return bin_dir, env, log_path
+    with open(os.path.join(bin_dir, "config"), "w") as f:
+        f.write('FAKE_LOG="%s"\nFAKE_OUT="%s"\nFAKE_RC="%s"\nFAKE_ENVLOG="%s"\n'
+                % (log_path, out_path, rc_path, envlog_path))
+    return bin_dir, {}, log_path
 
 
 class SnapshotEndpointTest(unittest.TestCase):
@@ -380,10 +405,16 @@ class SnapshotEndpointTest(unittest.TestCase):
             ("GET", "/v1/sys/storage/raft/snapshot"),
             ("POST", "/v1/auth/token/revoke-self"),
         ])
+        # The login used the JSON HTTP contract (fake also enforces it).
+        login_headers = bao.requests[0]["headers"]
+        self.assertIn("application/json", login_headers.get("Content-Type", ""))
+        self.assertEqual(login_headers.get("Accept"), "application/json")
 
         # No leftover temp files.
         self.assertEqual(sorted(p for p in os.listdir(self.auto)
                                 if p.startswith(".tmp-")), [])
+        # The runner's auto/ dir is enforced to 0700.
+        self.assertEqual(_mode(self.auto), 0o700)
 
     def test_invalid_gzip_body_cleaned_up_and_5xx(self):
         bao = FakeService()
@@ -421,8 +452,9 @@ class SnapshotEndpointTest(unittest.TestCase):
         bao = FakeService()
         self.addCleanup(bao.stop)
         standard_openbao_routes(bao, snapshot_status=302)
-        # 302 with Location to another host (different port = other host tuple).
-        bao.extra_headers = {"Location": "http://127.0.0.1:1/elsewhere"}
+        # 302 with a real Location header to another host (different port =
+        # other host tuple): the runner must refuse to follow it.
+        bao.set_extra_headers({"Location": "http://127.0.0.1:1/elsewhere"})
         cfg = make_cfg(self.tmp, bao.url(""))
         server, _t = start_runner(cfg)
         self.addCleanup(server.shutdown)
@@ -445,8 +477,9 @@ class SnapshotEndpointTest(unittest.TestCase):
         cfg, (status, payload) = self.run_snapshot(
             bao, metadata=metadata, OPENBAO_METADATA_INVENTORY="enabled")
         self.assertEqual(status, 200)
-        manifest = json.load(open(os.path.join(
-            self.auto, payload["file"].replace(".snap", ".manifest.json"))))
+        with open(os.path.join(self.auto,
+                               payload["file"].replace(".snap", ".manifest.json"))) as f:
+            manifest = json.load(f)
         inv = manifest["inventory"]
         self.assertNotEqual(inv, "not-granted")
         names = {n["path"]: n["versions"] for n in inv["kv_metadata"]["names"]}
@@ -478,10 +511,180 @@ class SnapshotEndpointTest(unittest.TestCase):
         # Response metadata only.
         self.assertEqual(
             set(payload), {"file", "size", "sha256", "source_git_commit"})
-        manifest_text = open(os.path.join(
-            self.auto, payload["file"].replace(".snap", ".manifest.json"))).read()
+        with open(os.path.join(self.auto,
+                               payload["file"].replace(".snap", ".manifest.json"))) as f:
+            manifest_text = f.read()
         for secret in (WEBHOOK_SECRET, ROLE_ID, SECRET_ID, FAKE_TOKEN, RESTIC_PASSWORD):
             self.assertNotIn(secret, manifest_text)
+
+    # -- post-write failure containment (no unpaired new artifact) ----------
+
+    def _older_pairs(self, count=2):
+        """Pre-create older, valid runner pairs that must survive failures."""
+        os.makedirs(self.auto, exist_ok=True)
+        for i in range(1, count + 1):
+            ts = "20260101T%06dZ" % (i * 1111)
+            for suffix in (".snap", ".manifest.json"):
+                path = os.path.join(self.auto, "openbao-%s%s" % (ts, suffix))
+                with open(path, "wb") as f:
+                    f.write(b"older")
+        return set(os.listdir(self.auto))
+
+    def _assert_only_older_pairs_remain(self, older: set):
+        self.assertEqual(set(os.listdir(self.auto)), older)
+
+    def test_manifest_write_failure_leaves_no_orphan(self):
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        older = self._older_pairs()
+        standard_openbao_routes(bao)
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        with mock.patch.object(runner.SnapshotStore, "write_manifest",
+                               side_effect=OSError("disk full")):
+            status, _p = post_snapshot(server.server_address[1], bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self._assert_only_older_pairs_remain(older)
+
+    def test_inventory_failure_leaves_no_orphan(self):
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        older = self._older_pairs()
+        standard_openbao_routes(bao)
+        cfg = make_cfg(self.tmp, bao.url(""), OPENBAO_METADATA_INVENTORY="enabled")
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        with mock.patch.object(runner.OpenBaoClient, "collect_inventory",
+                               side_effect=RuntimeError("inventory boom")):
+            status, _p = post_snapshot(server.server_address[1], bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self._assert_only_older_pairs_remain(older)
+
+    def test_prune_failure_leaves_no_orphan(self):
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        older = self._older_pairs()
+        standard_openbao_routes(bao)
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        with mock.patch.object(runner.SnapshotStore, "prune",
+                               side_effect=OSError("prune boom")):
+            status, _p = post_snapshot(server.server_address[1], bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self._assert_only_older_pairs_remain(older)
+
+    def test_response_failure_leaves_no_orphan(self):
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        older = self._older_pairs()
+        standard_openbao_routes(bao)
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        with mock.patch.object(runner.SnapshotHandler, "_json",
+                               side_effect=BrokenPipeError("peer gone")):
+            try:
+                status, _p = post_snapshot(server.server_address[1],
+                                           bearer=WEBHOOK_SECRET)
+            except Exception:
+                status = None  # connection died without a response
+        self.assertIn(status, (500, None))
+        self._assert_only_older_pairs_remain(older)
+        # The token was still revoked before the failed acknowledgment.
+        kinds = [(r["method"], r["path"]) for r in bao.requests]
+        self.assertIn(("POST", "/v1/auth/token/revoke-self"), kinds)
+
+    # -- token revocation contract ------------------------------------------
+
+    def _revoke_failing_bao(self, body=GZIP_BODY):
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        standard_openbao_routes(bao, body=body)
+        bao.record("POST", "/v1/auth/token/revoke-self",
+                   lambda rec: (500, b'{"error":"nope"}', None))
+        return bao
+
+    def test_revoke_failure_on_success_is_5xx_never_200(self):
+        bao = self._revoke_failing_bao()
+        older = self._older_pairs()
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        status, payload = post_snapshot(server.server_address[1], bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self.assertEqual(payload, {"error": "snapshot failed"})
+        # No unacknowledged new pair remains; older pairs preserved.
+        self._assert_only_older_pairs_remain(older)
+        # The revoke was genuinely attempted after login + snapshot.
+        kinds = [(r["method"], r["path"]) for r in bao.requests]
+        self.assertEqual(kinds, [
+            ("POST", "/v1/auth/approle/login"),
+            ("GET", "/v1/sys/storage/raft/snapshot"),
+            ("POST", "/v1/auth/token/revoke-self"),
+        ])
+
+    def test_revoke_failure_on_earlier_failure_preserves_original_error(self):
+        bao = self._revoke_failing_bao(body=b"definitely not gzip")
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        status, payload = post_snapshot(server.server_address[1], bearer=WEBHOOK_SECRET)
+        self.assertEqual(status, 500)
+        self.assertEqual(payload, {"error": "snapshot failed"})  # original error
+        self.assertEqual(self._auto_list(), [])
+        # The original failure is what the logs record; the revoke failure is
+        # logged too but never overrides the response.
+        log_text = self.logs.text()
+        self.assertIn("snapshot body failed validation", log_text)
+        self.assertIn("snapshot token revoke failed", log_text)
+
+    # -- concurrency ---------------------------------------------------------
+
+    def test_concurrent_snapshots_never_collide(self):
+        bao = FakeService()
+        self.addCleanup(bao.stop)
+        standard_openbao_routes(bao, snapshot_delay=0.25)
+        cfg = make_cfg(self.tmp, bao.url(""))
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        port = server.server_address[1]
+        results = {}
+
+        def call(i):
+            try:
+                results[i] = post_snapshot(port, bearer=WEBHOOK_SECRET)
+            except Exception as exc:  # pragma: no cover - defensive
+                results[i] = (None, {"exc": repr(exc)})
+
+        threads = [threading.Thread(target=call, args=(i,)) for i in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+        statuses = [results[i][0] for i in sorted(results)]
+        self.assertTrue(all(s in (200, 500) for s in statuses), statuses)
+        ok_files = [results[i][1]["file"] for i in sorted(results)
+                    if results[i][0] == 200]
+        # No same-name artifact: distinct files or clean 5xx only.
+        self.assertEqual(len(set(ok_files)), len(ok_files))
+        # Every 200 left a properly matched pair; nothing mismatched/leftover.
+        listing = os.listdir(self.auto)
+        snaps = sorted(f for f in listing if f.endswith(".snap"))
+        manis = sorted(f for f in listing if f.endswith(".manifest.json"))
+        self.assertEqual(len(snaps), len(ok_files))
+        self.assertEqual(len(manis), len(ok_files))
+        self.assertEqual({f[:-len(".snap")] for f in snaps},
+                         {f[:-len(".manifest.json")] for f in manis})
+        self.assertEqual([f for f in listing if f.startswith(".tmp-")], [])
 
 
 class SnapshotRouteAndConfigTest(unittest.TestCase):
@@ -564,8 +767,9 @@ class SnapshotRouteAndConfigTest(unittest.TestCase):
         status, payload = post_snapshot(server.server_address[1], bearer=WEBHOOK_SECRET)
         self.assertEqual(status, 200)
         self.assertEqual(payload["source_git_commit"], "a" * 64)
-        manifest = json.load(open(os.path.join(
-            self.auto, payload["file"].replace(".snap", ".manifest.json"))))
+        with open(os.path.join(self.auto,
+                               payload["file"].replace(".snap", ".manifest.json"))) as f:
+            manifest = json.load(f)
         self.assertEqual(manifest["source_git_commit"], "a" * 64)
 
 
@@ -585,6 +789,19 @@ class PruneRulesTest(unittest.TestCase):
         for suffix in (".snap", ".manifest.json"):
             with open(os.path.join(self.auto, "openbao-%s%s" % (ts, suffix)), "wb") as f:
                 f.write(b"x")
+
+    def test_auto_dir_enforced_0700_and_parent_never_touched(self):
+        # Pre-existing auto/ with a too-open mode is corrected on ensure.
+        os.makedirs(self.auto, mode=0o755, exist_ok=True)
+        parent_mode_before = _mode(self.tmp)
+        self.store.ensure_dirs()
+        self.assertEqual(_mode(self.auto), 0o700)
+        self.assertEqual(_mode(self.tmp), parent_mode_before)  # parent untouched
+        # Fresh creation is 0700 as well.
+        shutil.rmtree(self.auto)
+        self.store.ensure_dirs()
+        self.assertEqual(_mode(self.auto), 0o700)
+        self.assertEqual(_mode(self.tmp), parent_mode_before)
 
     def test_keeps_newest_three_pairs_and_deletes_older_pairs_together(self):
         for i in range(1, 6):
@@ -675,12 +892,14 @@ class FreshnessTest(unittest.TestCase):
         if not hasattr(self, "_discord_svc"):
             self._discord_svc = FakeService()
             self.addCleanup(self._discord_svc.stop)
-            self._discord_svc.record("POST", "/webhook/" + DISCORD_TOKEN,
-                                     lambda rec: (204, b"ignored", None))
+            self._discord_svc.record(
+                "POST", "/webhook/" + DISCORD_TOKEN,
+                lambda rec: (getattr(self, "_discord_status", 204), b"ignored", None))
         return self._discord_svc
 
     def _evaluate(self, output: bytes, rc: int = 0, with_discord=True,
-                  discord_status=204):
+                  discord_status=204, extra_env: dict | None = None):
+        self._discord_status = discord_status
         if with_discord:
             self.cfg.discord_webhook_url = self._discord().url(
                 "/webhook/" + DISCORD_TOKEN)
@@ -688,13 +907,19 @@ class FreshnessTest(unittest.TestCase):
             self.cfg.discord_webhook_url = ""
         self.bin_dir, self.restic_env, self.restic_log = install_fake_restic(
             self.tmp, output, rc)
+        self.restic_envlog = os.path.join(self.tmp, "restic-env.log")
         probe = runner.ResticProbe(self.cfg)
         alert = runner.DiscordAlert(self.cfg)
-        with mock.patch.dict(os.environ, {**self.restic_env,
-                                          "PATH": self.bin_dir + os.pathsep +
-                                          os.environ["PATH"]}):
+        env = {**self.restic_env, "PATH": self.bin_dir + os.pathsep +
+               os.environ["PATH"]}
+        env.update(extra_env or {})
+        with mock.patch.dict(os.environ, env):
             action = runner.evaluate_freshness(self.cfg, self.store, probe, alert)
         return action
+
+    def _envlog(self) -> str:
+        with open(self.restic_envlog) as f:
+            return f.read()
 
     def _restic_argv(self) -> list:
         with open(self.restic_log) as f:
@@ -808,6 +1033,67 @@ class FreshnessTest(unittest.TestCase):
         self.assertNotIn("ignored", log_text)  # fake response body
         self.assertNotIn(DISCORD_TOKEN, log_text)
         self.assertNotIn(self._discord().url("/webhook/" + DISCORD_TOKEN), log_text)
+
+    def test_restic_child_env_is_minimal_and_secret_free(self):
+        """The restic child gets only allowlisted vars + the restic inputs."""
+        secrets = {
+            "BAO_ROLE_ID": ROLE_ID,
+            "BAO_SECRET_ID": SECRET_ID,
+            "OPENBAO_SNAPSHOT_WEBHOOK_SECRET": WEBHOOK_SECRET,
+            "DISCORD_WEBHOOK_URL": "http://127.0.0.1:9/webhook/" + DISCORD_TOKEN,
+        }
+        action = self._evaluate(restic_snapshot_json(1), extra_env=secrets)
+        self.assertEqual(action, "fresh")
+        child_env = self._envlog()
+        # Runner secrets must be absent from the child environment...
+        for value in (ROLE_ID, SECRET_ID, WEBHOOK_SECRET, DISCORD_TOKEN):
+            self.assertNotIn(value, child_env)
+        self.assertNotIn("OPENBAO_SNAPSHOT_WEBHOOK_SECRET=", child_env)
+        self.assertNotIn("DISCORD_WEBHOOK_URL=", child_env)
+        self.assertNotIn("BAO_SECRET_ID=", child_env)
+        # ...while restic auth still works.
+        self.assertIn("RESTIC_REPOSITORY=rest:http://192.168.1.121:8000/openbao",
+                      child_env)
+        self.assertIn("RESTIC_PASSWORD=" + RESTIC_PASSWORD, child_env)
+        self.assertIn("PATH=", child_env)
+
+    def test_failed_recovery_retains_marker_and_retries(self):
+        self._evaluate(restic_snapshot_json(30))  # stale → marker written
+        self.assertIsNotNone(self.store.read_marker())
+        # Fresh again, but the recovery POST fails → no data loss.
+        action = self._evaluate(restic_snapshot_json(1), discord_status=500)
+        self.assertEqual(action, "recovery-failed")
+        self.assertIsNotNone(self.store.read_marker())  # marker retained
+        self.assertIn("recovery alert failed", self.logs.text())
+        # A later cycle with a working webhook completes the recovery.
+        action = self._evaluate(restic_snapshot_json(1), discord_status=204)
+        self.assertEqual(action, "recovered")
+        self.assertIsNone(self.store.read_marker())
+
+    def test_recovery_without_webhook_retains_marker(self):
+        self._evaluate(restic_snapshot_json(30))  # stale → marker written
+        action = self._evaluate(restic_snapshot_json(1), with_discord=False)
+        self.assertEqual(action, "recovery-failed")
+        self.assertIsNotNone(self.store.read_marker())
+
+    def test_discord_cross_host_redirect_refused(self):
+        self._evaluate(restic_snapshot_json(30))  # stale → marker written
+        svc = self._discord()
+        svc.set_extra_headers({"Location": "http://127.0.0.1:1/redirected"})
+        # Fresh probe → recovery POST hits a real 302 to another host →
+        # refused by the protected opener (the same one OpenBao requests
+        # use) → recovery-failed, marker retained for retry.
+        before = len(svc.requests)
+        action = self._evaluate(restic_snapshot_json(1), discord_status=302)
+        self.assertEqual(action, "recovery-failed")
+        self.assertIsNotNone(self.store.read_marker())
+        # Exactly one recovery POST was made and it was not followed.
+        recovery_calls = svc.requests[before:]
+        self.assertEqual(len(recovery_calls), 1)
+        # The webhook URL is still never logged.
+        self.assertNotIn(DISCORD_TOKEN, self.logs.text())
+        svc.set_extra_headers({})
+        self._discord_status = 204
 
 
 if __name__ == "__main__":
