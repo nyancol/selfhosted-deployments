@@ -126,13 +126,22 @@ Notes:
 - The preprod stack's volume
   (`secret-santa-preprod_secret-santa-preprod-data`) is not backed up either.
 
-### App-consistent snapshot — contract set, public hook path blocked at Caddy (live), apply + secret staging pending
+### App-consistent snapshot — endpoint merged and deployed (fails closed: token unset), public block live, secret staging + job pending
 
 The santa operator has fixed the webhook integration contract; the endpoint
-ships in the secret-santa app PR (secret-santa#66, head
-`48133aeb4d11c2e52d7253e97a786f638be5ec54` — CI green, still open and
-unmerged as of 2026-12-20, so none of it is live: no endpoint, no hook
-secret, no backup job, schedule, snapshot or rehearsal).
+shipped in secret-santa app PR #66 (head
+`48133aeb4d11c2e52d7253e97a786f638be5ec54`), which was **merged at
+2026-12-20T10:44:21Z** as `56e0d82ec87a323de28d1c50ccffa9b0c3de057b`.
+Arcane then **automatically redeployed the Secret Santa app at
+10:44:59Z** — before the owner chose files-only for that project — creating
+the current app container, so the endpoint code is live. The coordinator
+then set the Secret Santa project `redeployPolicy=never`; Arcane normalized
+`redeployAfterSync=false` while `pullImageAfterSync` remains true, so future
+app merges only sync files. **The endpoint is not enabled**:
+`SNAPSHOT_HOOK_TOKEN` is unset, so the internal hook and the public hook
+both answer `404` (the app fails closed; the app root and `/api/health`
+return `200`). Still not existing anywhere: no hook secret staged, no
+webhook in zerobyte, no backup job, schedule, snapshot or rehearsal.
 
 The owner chose to block the hook's public path at Caddy first, and that
 block is now **merged and live**: ReverseProxy PR #12 in this repository
@@ -159,16 +168,18 @@ Recreation and live-verification evidence (2026-12-20):
   query variant return **404 with zero-byte bodies** — blocked before any
   proxying.
 - Public prod `:8095`: `/` and `/api/health` return `200`;
-  `/api/v1/backup/snapshotX` still proxies and the app answers `401`
-  (24 bytes) — only the exact hook path is blocked, other paths still
-  proxy.
+  `/api/v1/backup/snapshotX` still proxies to the app (observed `401`,
+  24 bytes, in this check just before the 10:44:59Z santa redeploy) — only
+  the exact hook path is blocked, other paths still proxy.
 - Public staging `:8094`: `/`, `/api/health` and `/api/v1/backup/snapshotX`
   return `502` because `santa-staging` is absent — the standing preview-slot
   condition — while the exact hook path is still blocked before proxying.
 - Direct from the running zerobyte (the approved origin, bypassing Caddy):
   `http://santa:3000/` returns `200`; the hook
-  `http://santa:3000/api/v1/backup/snapshot` returns `401` because app PR
-  #66 is not live (the endpoint fails closed). Staging DNS (`santa-staging`)
+  `http://santa:3000/api/v1/backup/snapshot` returned `401` while app PR
+  #66 was unmerged, and since its merge + redeploy (above) it returns `404`
+  with `SNAPSHOT_HOOK_TOKEN` unset — the endpoint fails closed rather than
+  snapshotting unauthenticated. Staging DNS (`santa-staging`)
   is absent — the same existing preview-slot condition, not a block failure.
 - The Backups project was not touched by the ReverseProxy redeploy:
   `redeployPolicy` remains `never` and the running zerobyte still has no
@@ -194,14 +205,17 @@ carries:
   happened yet.
 
 Apply-time steps (per-job, UI/API — jobs and webhooks are not
-file-provisionable in v0.46.0), after the app PR's endpoint is live:
+file-provisionable in v0.46.0). The endpoint is deployed but fails closed
+until the token is staged, so the order matters — stage the secret before
+saving any job with the header:
 
 1. Pre-backup webhook URL: `POST http://santa:3000/api/v1/backup/snapshot`.
    No post-backup webhook — the operator specified none; do not invent one.
 2. Authorization header: `Authorization: Bearer <SNAPSHOT_HOOK_TOKEN>`.
-   The app endpoint fails closed (rejects everything) while the token is
-   unset/empty, so a mis-staged secret fails the backup loudly instead of
-   snapshotting unauthenticated.
+   The app endpoint fails closed while the token is unset/empty — currently
+   answering `404` (verified 2026-12-20 on both the internal path and the
+   Caddy-blocked public path) — so a missing or mis-staged secret fails the
+   backup loudly instead of snapshotting unauthenticated.
 3. Secret staging (owner/operator, before the job is saved with the
    header): the value is scoped in OpenBao at `secret/santa/prod/backup`
    field `hook_secret` (preprod twin `secret/santa/preprod/backup`); the
