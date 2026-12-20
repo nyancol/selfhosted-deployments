@@ -14,9 +14,11 @@ services:
     environment:
       - TZ=Europe/Paris
       # Declarative provisioning (zerobyte docs: guides/provisioning). The file
-      # intentionally manages LGTM ONLY: v0.46.0 startup sync adopts nothing
+      # manages LGTM (applied) and PROPOSES the Secret Santa repository/volume
+      # (NOT yet applied: needs an explicit owner apply via manual Arcane
+      # gitops sync + zerobyte redeploy). v0.46.0 startup sync adopts nothing
       # (it matches rows with provisioning_id set, and the 9 existing
-      # UI-created resources have none), so listing them here would insert
+      # UI-created resources have none), so listing those would insert
       # duplicates — they stay UI-managed until upstream supports adoption.
       - PROVISIONING_PATH=/config/provisioning.json
     networks:
@@ -38,6 +40,11 @@ services:
       # read-only: Grafana UI state + telemetry history; zerobyte never
       # writes it, restic just snapshots the files).
       - lgtm_lgtm-data:/lgtm-data:ro
+      # Secret Santa app data (named volume from the secret-santa stack,
+      # read-only: uploaded files + app state; zerobyte never writes it,
+      # restic just snapshots the files). No playlist host directory is
+      # mounted: the owner explicitly accepted no playlist backup.
+      - secret-santa_secret-santa-data:/santa-data:ro
 
 networks:
   caddy_public:
@@ -47,9 +54,13 @@ networks:
 # Named volume owned by the places stack (project `places`, volume `places-data`).
 # External: zerobyte never creates or writes it (ro mount above).
 # `lgtm_lgtm-data` is owned by the lgtm stack (project `lgtm`, volume
-# `lgtm-data`) — same external rule; renaming either orphans the data.
+# `lgtm-data`) and `secret-santa_secret-santa-data` by the secret-santa
+# stack (project `secret-santa`, volume `secret-santa-data`) — same
+# external rule; renaming any of these orphans the data.
 volumes:
   places_places-data:
     external: true
   lgtm_lgtm-data:
+    external: true
+  secret-santa_secret-santa-data:
     external: true
