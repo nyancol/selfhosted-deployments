@@ -1,10 +1,10 @@
 # OpenBao platform backup design
 
-**Design owner-approved 2026-12-20.** An **implementation PR has been prepared
-(unmerged, unapplied)** — see §0 below for exactly what it contains and which
-gates remain. Nothing is applied: no compose change deployed, no policy/role
-created, no schedule, no retention setting, no redeploy, no restore, no
-zerobyte resource created, and no bootstrap executed.
+**Design owner-approved 2026-12-20; implementation owner-approved and
+APPLIED 2026-12-20.** The approved package (PR #19, merge commit
+`f5fd3005bc91c96fb6811f966e3dcfc361bd6ed8`) was applied end-to-end in the
+credential-first order of §4 — see §0 for the evidence. Restore procedures
+remain owner-run; the quarterly scratch rehearsal is still to be scheduled.
 
 Companion document: [`RESTORE-RUNBOOK.md`](RESTORE-RUNBOOK.md) (restore procedures
 plus the scratch-restore rehearsal plan). Backups-side context:
@@ -12,54 +12,56 @@ plus the scratch-restore rehearsal plan). Backups-side context:
 
 ---
 
-## 0. Implementation status (2026-12-20): PR prepared — nothing applied
+## 0. Implementation status (2026-12-20): APPLIED — evidence summary
 
-The implementation PR (branch `nyancol/openbao-backup-impl`, fresh from
-`origin/main` at `cf79e15`) adds the code and desired state for this design;
-**every apply step remains an explicit owner action**:
+The implementation (PR #19, branch `nyancol/openbao-backup-impl`, merge
+commit `f5fd3005bc91c96fb6811f966e3dcfc361bd6ed8`) was **owner-approved and
+applied end-to-end on 2026-12-20** in the credential-first order of §4.
+Full evidence is recorded in [`../Backups/PROVISIONING.md`](../Backups/PROVISIONING.md)
+("OpenBao coverage"); the highlights, verified by the coordinator during the
+apply:
 
-| Piece | File(s) | State |
+| Piece | File(s) | Applied state (2026-12-20) |
 | --- | --- | --- |
-| Snapshot runner | `OpenBao/snapshot-runner/runner.py` (stdlib only) + `test_runner.py` (unittest, fake OpenBao) | code + tests only; not deployed. No freshness probe, no Discord webhook, no marker (owner decision 2026-12-20, §3.7/§6) |
-| Image | `OpenBao/snapshot-runner/Dockerfile` (digest-pinned `python:3.12-alpine` base + `runner.py` only — no restic, the probe was removed) + `BUILD.md` (build/verify procedure + Python base brief) | built and verified locally; compose pins the built digest |
-| Compose service | `OpenBao/compose.yaml` (`snapshot-runner`, digest-referenced image, `${OPENBAO_SOURCE_COMMIT:?}` required interpolation, metadata inventory enabled, stdlib `/health` healthcheck) | desired state; applies only with the owner's manual redeploy |
-| Env contract | `OpenBao/.env.sample` (names only — never a real `.env`) | documentation |
-| AppRole kit | `OpenBao/openbao/backup/` (read-only snapshot policy + metadata-names-only inventory grants, role 15m/30m/30d, idempotent bootstrap via `lib.sh`) | kit only; bootstrap NOT executed, no credentials generated |
-| Zerobyte desired state | `Backups/provisioning.json` (`openbao-in-pi` rest repo, `openbao` directory volume) + `Backups/compose.yaml` (read-only `/openbao-snapshots` mount, `WEBHOOK_ALLOWED_ORIGINS` gains `http://openbao-snapshot:8080`) | desired state; applies only with an explicit owner zerobyte redeploy; the backup job itself is NOT created |
-| Docs | this file, [`RESTORE-RUNBOOK.md`](RESTORE-RUNBOOK.md), [`../Backups/PROVISIONING.md`](../Backups/PROVISIONING.md) | status + gates |
+| Merge → sync | PR #19 merge commit `f5fd3005…` | both gitops syncs (OpenBao, Backup) advanced to it with `redeployPolicy=never` on both — nothing auto-applied |
+| Identity first | `OpenBao/openbao/backup/` bootstrap | one-time owner-approved run with root (token never printed/stored) created `openbao-backup-policy` + the `openbao-backup` AppRole; TTLs verified live (15m / 30m / 30d); `auto/` created mode 0700 beside the preserved pre-cutover artifacts (untouched) |
+| Credentials | deployment `.env` (0600, gitignored) | 30-day SecretID + webhook secret staged; AppRole login verified; no secret values in git or logs |
+| Capability test | read-first, per §3.4 | **PASSED — the read-only policy suffices** for the official raft snapshot save (HTTP 200, gzip magic, ~140 KB); `sudo` NOT granted; test token revoked, test artifact removed |
+| Runner | `snapshot-runner` service | started healthy: image digest exactly `openbao-snapshot-runner@sha256:418db9cefcf4e499c461a299d8ea5a70f7b3776fa74f4b96f8b67b112061a771`, no restic in the image, `/health` 200, `auto/` 0700; the `open_bao` container was NOT recreated (no reseal/unseal needed; `/v1/sys/health` 200 initialized/unsealed/not-standby) |
+| Zerobyte apply | explicit redeploy | container `cbbb2475a048…` (2026-12-20T17:29:47+01:00), startup log `Synchronized 3 provisioned repositories and 3 provisioned volumes`; repo "OpenBao in Pi" (rest path `openbao`, healthy, `provisioningId` set) and volume "OpenBao" (`/openbao-snapshots`) live; all pre-existing resources untouched (santa prod container/DB unchanged, public santa health 200) |
+| Job | `openbao-backup-to-pi` (id 8, shortId `YiwhIVlh`), created via the zerobyte API with the OpenBao-held short-lived admin key (revocation pending owner action) | enabled; cron `10 03 * * *` Europe/Paris; `keepLast 30`; include `/auto`, exclude `/auto/.tmp-*`; `maxRetries 2`/`retryDelay 15`; pre-webhook with bearer auth (value from the deployment `.env`, never printed); Discord destination id 1 assigned warning/failure only (start/success silent), read-back verified |
+| First snapshot | **Backup now** task `01a2944b-07c5-77db-83e7-fcabe04f49b4` | SUCCEEDED — pre-webhook fired; runner produced `openbao-20261220T163114Z.snap` (149,539 bytes, gzip) + `.manifest.json` (2,664 bytes) mode 0600 in `auto/`; manifest sha256 matches byte-for-byte; `source_git_commit` = `f5fd3005…` (the synced era); metadata-names-only inventory (24 KV names depth-2 bounded, 9 AppRole role names incl. `openbao-backup`, no values); restic snapshot `70de09a0` captured exactly `/openbao-snapshots/auto` with the two files — nothing else, no parent artifacts |
+| Standing | alerting / integrity-check / rehearsal / escrow | alerting is zerobyte's own failure/warning via Discord id 1 (independent runner probe removed by owner decision; silence-if-zerobyte-stops gap accepted); restic integrity-check job for `openbao-in-pi` deferred while JobScheduler is stopped; quarterly scratch rehearsal owner-scheduled, not yet run; escrow = offline encrypted copies of `init-keys.json` + the restic password on a USB key kept off-host, owner-maintained |
 
-### Hard gates — do not merge/apply until all are satisfied
+### Standing rules — unchanged after the apply
 
-1. **Escrow — RESOLVED (owner decision 2026-12-20).** The offline encrypted
+1. **Escrow — in place (owner decision 2026-12-20).** The offline encrypted
    copies of `init-keys.json` (unseal shares + root token) and the restic
    password live on a USB key kept off-host, owner-maintained (§6 decision 5,
-   with the owner's periodic verification practice). The PR itself creates
-   no escrow copy and records only this non-secret reference.
-2. **Separate owner apply approval.** Even after merge, nothing deploys on
-   its own: the OpenBao and Backup projects run `redeployPolicy=never`, so
-   every apply is an explicit owner manual redeploy (§4), plus owner-run
-   bootstrap for the AppRole kit.
-3. **`OPENBAO_SOURCE_COMMIT` duty at every rollout.** Before EVERY
+   with the owner's periodic verification practice). No secret values were
+   ever printed or committed.
+2. **`OPENBAO_SOURCE_COMMIT` duty at every rollout — CONTINUES.** Before EVERY
    config/kit redeploy the owner sets `OPENBAO_SOURCE_COMMIT` in the OpenBao
    deployment `.env` to the exact Arcane `lastSyncCommit` after a sync has
-   confirmed that commit. The runner fails closed (5xx, no file) when it is
-   unset/empty/invalid, and compose interpolation fails loudly on unset.
-   Never substitute local git HEAD or today's main (restore-side rule:
+   confirmed that commit (it was `f5fd3005…` for this apply and is recorded
+   in the first snapshot's manifest). The runner fails closed (5xx, no file)
+   when it is unset/empty/invalid, and compose interpolation fails loudly on
+   unset. Never substitute local git HEAD or today's main (restore-side rule:
    RESTORE-RUNBOOK.md §2).
-4. **Capability test before any `sudo`.** The kit ships read-only; `sudo` on
-   `sys/storage/raft/snapshot` is added only if the owner-approved rollout
-   capability test proves the save fails without it (§3.4).
-5. **Job creation is a future owner-approved step.** The zerobyte job,
-   webhook header and Discord routing are documented as future settings
-   (§3.8) — none are created by this PR.
-6. **Restic integrity-check job — deferred (approved deferral)** while
+3. **Capability result — recorded: read-only suffices.** The read-only
+   policy proved sufficient for the official raft snapshot save during the
+   apply's capability test; `sudo` was NOT granted (§3.4's verified minimum
+   is the read-only policy as shipped).
+4. **Restic integrity-check job — deferred (approved deferral)** while
    JobScheduler is stopped (§1.5/§5); **quarterly scratch rehearsal
-   approved** — owner-scheduled and not yet run (runbook §6).
+   approved** — owner-scheduled and not yet run (runbook §6); the zerobyte
+   admin API key revocation remains pending owner action.
 
-Standing invariants unchanged by the implementation: official raft snapshot
+Standing invariants confirmed by the apply: official raft snapshot
 mechanism only (never copies of live raft data files), internal-only webhook
-(no published ports, no Caddy route), no root automation (root stays
-owner-run), the preserved pre-cutover artifacts in the parent backups dir are
+(no published ports, no Caddy route), no root automation (root stayed in the
+one-time owner-run bootstrap), the preserved pre-cutover artifacts in the
+parent backups dir are
 never matched by the runner's prune or the job include filter, every restore
 needs the §4a credential-reconciliation pass, and the alerting gaps of §3.7
 (zerobyte's alerts are the only alerting path — a silently stopped or
@@ -631,14 +633,15 @@ alerts that do fire.
 | OpenBao-native snapshot-auto | does not exist in OpenBao OSS (§1.6) |
 | Host crontab | outside Arcane management; container-native runner keeps everything in the reviewed compose |
 
-## 4. Rollout plan (future — explicitly NOT executed here)
+## 4. Rollout plan (executed in this order on 2026-12-20 — see §0)
 
-Order and ownership; every "apply" step is an explicit owner action because
+Order and ownership; every "apply" step was an explicit owner action because
 both OpenBao and Backup projects run `redeployPolicy=never`. The sequence is
 deliberately **credential-first**: the AppRole exists before any `.env` that
 references it, and the runner never starts before its credentials and
-capability are verified. The deferred escrow LOCATION and the separate owner
-apply approval gate EVERY apply step below:
+capability are verified. The escrow LOCATION (USB key, resolved) and the
+owner apply approval gated every apply step below (the steps are recorded in
+the past tense below as executed; see §0 for the evidence summary):
 
 1. **Repo PR (implementation) → merge → sync:** runner script (with the
    **image digest pinned**) + compose service + `openbao/backup/` kit + doc
@@ -716,9 +719,13 @@ The owner approved the recommended package on 2026-12-20. Recorded states:
    confirms the USB key exists, is readable, and holds current copies of
    both materials, refreshing the copies after any SecretID/rotation-type
    change that affects them.
-6. **Snapshot capability — APPROVED:** the read-first staged approach — the
-   kit ships `read`-only and `sudo` is granted only if the rollout capability
-   test proves the save fails without it, recording the verified minimum.
+6. **Snapshot capability — APPROVED, and proven read-only (2026-12-20
+   apply):** the read-first staged approach — the kit ships `read`-only and
+   `sudo` is granted only if the rollout capability test proves the save
+   fails without it, recording the verified minimum. The apply's capability
+   test **PASSED with the read-only policy** (HTTP 200, gzip magic, ~140 KB)
+   — `sudo` was NOT granted; the verified minimum is the shipped read-only
+   policy.
 7. **restic integrity-check job — DEFERRED (approved deferral):** deferred
    while the JobScheduler stack is stopped; revisiting it is tied to
    JobScheduler, not an open design choice.

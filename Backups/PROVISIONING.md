@@ -58,14 +58,11 @@ container as
 `WEBHOOK_TIMEOUT=60` (the merged desired state is the running state). The
 Pi REST server answers `santa/config=200` and `places/config=200`. The
 backup job, a first manual snapshot and a scratch restore rehearsal
-followed the same day — evidence in the snapshot section below. Still
-explicitly open: backup coverage of the OpenBao platform itself
-(designed 2026-12-20 — see
-[OpenBao/BACKUP-DESIGN.md](../OpenBao/BACKUP-DESIGN.md) +
-[OpenBao/RESTORE-RUNBOOK.md](../OpenBao/RESTORE-RUNBOOK.md); design only,
-not yet applied),
-revocation of the temporary zerobyte API key (see the apply record
-below), and the owner-deferred Santa 26-hour freshness probe (see the
+followed the same day — evidence in the snapshot section below. The
+OpenBao platform backup itself was later **applied the same day** (2026-12-20
+— see the "OpenBao coverage" section below for the full evidence). Still
+explicitly open: revocation of the temporary zerobyte API key (see the apply
+record below), and the owner-deferred Santa 26-hour freshness probe (see the
 monitoring note below).
 
 ### Live-policy status: merged state file-syncs automatically; apply requires a manual redeploy
@@ -150,7 +147,7 @@ Notes:
 - The preprod stack's volume
   (`secret-santa-preprod_secret-santa-preprod-data`) is not backed up either.
 
-### App-consistent snapshot — applied end-to-end: job live with warning/failure alerts, first snapshot + scratch restore rehearsal passed, public block holds; OpenBao coverage + freshness probe open
+### App-consistent snapshot — applied end-to-end: job live with warning/failure alerts, first snapshot + scratch restore rehearsal passed, public block holds; OpenBao coverage applied, Santa freshness probe still deferred
 
 The santa operator has fixed the webhook integration contract; the endpoint
 shipped in secret-santa app PR #66 (head
@@ -215,13 +212,13 @@ verified **scheduleId 7 / destinationId 1** with `notifyOnStart=false`,
 Job outcome alerts are therefore current for **warning/failure**; start
 and success stay silent by configuration.
 
-**Still explicitly open:** backup coverage of the OpenBao platform
-itself — designed and **implementation PR prepared 2026-12-20 (unmerged,
-unapplied — see the "OpenBao coverage" section above and
-[OpenBao/BACKUP-DESIGN.md](../OpenBao/BACKUP-DESIGN.md) §0 for the gates)**,
-revocation of the temporary zerobyte API key (see the apply record
-below), and the owner-deferred Santa 26-hour freshness probe. No token
-values are recorded anywhere in this repo.
+**Still explicitly open:** revocation of the temporary zerobyte API key (see
+the apply record below — the OpenBao job's key is likewise pending owner
+revocation), and the owner-deferred Santa 26-hour freshness probe. The
+OpenBao platform backup itself is **applied** (see the "OpenBao coverage"
+section above); its remaining gates are only the owner-scheduled quarterly
+scratch rehearsal and the API-key revocations. No token values are recorded
+anywhere in this repo.
 
 The owner chose to block the hook's public path at Caddy first, and that
 block is now **merged and live**: ReverseProxy PR #12 in this repository
@@ -357,112 +354,132 @@ to the volume (zerobyte mounts it at `/santa-data`):
 - exclude playlist content — the owner explicitly accepted no playlist
   backup.
 
-## OpenBao coverage — implementation PR prepared (unmerged, unapplied)
+## OpenBao coverage — APPLIED 2026-12-20: job live, first snapshot + manifest verified
 
 The OpenBao platform backup (designed in
-[OpenBao/BACKUP-DESIGN.md](../OpenBao/BACKUP-DESIGN.md) + restore procedures in
-[OpenBao/RESTORE-RUNBOOK.md](../OpenBao/RESTORE-RUNBOOK.md)) now has an
-**implementation PR prepared** (2026-12-20, branch `nyancol/openbao-backup-impl`).
-It is **merged desired state only after merge — and even then nothing applies
-until the explicit owner manual zerobyte redeploy**, exactly like the santa
-rollout. What this PR changes on the Backups side:
+[OpenBao/BACKUP-DESIGN.md](../OpenBao/BACKUP-DESIGN.md) §6 recorded decisions +
+restore procedures in [OpenBao/RESTORE-RUNBOOK.md](../OpenBao/RESTORE-RUNBOOK.md))
+was **owner-approved and applied end-to-end on 2026-12-20** — the merged
+desired state of PR #19 (merge commit
+`f5fd3005bc91c96fb6811f966e3dcfc361bd6ed8`) is now the running state, applied
+in the approved credential-first order with no auto-apply anywhere (both the
+OpenBao and Backup gitops syncs advanced to that commit with
+`redeployPolicy=never` on both; every apply below was an explicit owner
+action). The Backups-side desired state that went live:
 
-- `provisioning.json` gains two entries, matching the existing shapes exactly
-  (schema v1; nothing existing adopted, duplicated or modified):
-  - repository `openbao-in-pi` — backend `rest`, url `http://192.168.1.121:8000`,
-    path `openbao`, `isExistingRepository: false` (first apply runs `restic init`
-    with the organization-level password);
-  - volume `openbao` — backend `directory`, path `/openbao-snapshots` (the
-    runner's staging parent dir; first apply mounts it).
+- `provisioning.json` entries (schema v1 shapes; nothing existing adopted,
+  duplicated or modified) — now provisioned rows:
+  - repository `openbao-in-pi` ("OpenBao in Pi") — backend `rest`, url
+    `http://192.168.1.121:8000`, path `openbao`,
+    `isExistingRepository: false`;
+  - volume `openbao` ("OpenBao") — backend `directory`, path
+    `/openbao-snapshots` (the runner's staging parent dir).
 - `compose.yaml` mounts the host backups dir **read-only**
   (`/home/yann/Documents/selfhosted-deployments-state/OpenBao/backups:/openbao-snapshots:ro`)
   — zerobyte/restic only read; the openbao-snapshot runner alone writes, and
   only inside `auto/`. The preserved pre-cutover artifacts in that parent dir
   (`openbao-pre-arcane-20261219T121520Z.snap`, `compose-pre-arcane.yaml`) are
   never touched by the runner's prune (exact-name pairs inside `auto/` only)
-  and must stay excluded from the job include filter.
-- `WEBHOOK_ALLOWED_ORIGINS` becomes
-  `http://santa:3000,http://openbao-snapshot:8080` — the santa origin is
-  preserved. **Comma-separated syntax verified against the zerobyte docs
-  (Configuration → Environment Variables: "Comma-separated list of HTTP
-  origins allowed for backup webhooks and outbound HTTP notification
-  destinations") and the upstream config source (splits on `,`, trims
-  quotes/whitespace).** Applies only with an explicit zerobyte redeploy.
+  and are excluded from the job include filter.
+- `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000,http://openbao-snapshot:8080` —
+  the santa origin preserved (comma-separated syntax per the zerobyte docs).
 - The runner webhook is internal-only (`http://openbao-snapshot:8080` on
-  `caddy_public`; no published ports, no Caddy route). Its bearer secret is
-  staged into the job header through the approved secret-handling flow —
+  `caddy_public`; no published ports, no Caddy route). Its bearer secret
+  lives in the Arcane-managed deployment `.env` (0600, gitignored) and was
+  delivered to the job header through the approved secret-handling flow —
   same plaintext-in-zerobyte-DB caveat as santa; never into git, compose,
   provisioning.json or logs.
 
-### Future job settings (documented only — the job is NOT created by this PR)
+### Job settings — as created and live (job `openbao-backup-to-pi`, created 2026-12-20)
 
-The approved job settings, for the record; creating the backup job is a
-**remaining owner apply step** (zerobyte API/UI, like santa job `8WfAP7pV`),
-not something this PR performs: daily `10 03 * * *` Europe/Paris; zerobyte
-retention `keepLast 30`; local staging keeps newest 3 runner-generated pairs
-(runner-side prune); include only `/auto/*.snap` + `/auto/*.manifest.json`;
-exclude temp files (`.tmp-*`), parent-dir artifacts and anything outside
-`auto/` — and **never** the live raft data dir (the runner takes the official
-raft snapshot endpoint's output; no live `/openbao/data` copy is ever mounted
-or backed up); authenticated pre-backup webhook
-`POST http://openbao-snapshot:8080/snapshot` with `Authorization: Bearer
-<OPENBAO_SNAPSHOT_WEBHOOK_SECRET>` (a non-2xx fails the backup before restic
-runs); Discord destination: reuse the existing healthy destination,
-`warning`/`failure` notified, `start`/`success` silent.
+The backup job was created through the zerobyte API with the OpenBao-held
+short-lived admin key (the same approved secret-handling flow as santa job
+`8WfAP7pV`; **the key's revocation remains pending owner action** — see the
+santa apply record below). Job id 8, shortId `YiwhIVlh`, **enabled**:
 
-**Owner decision 2026-12-20: no independent runner freshness probe.** The
-originally designed runner-side restic staleness loop (26 h threshold,
-Discord webhook in the runner, mode-0600 marker in `auto/`) was REMOVED —
-the runner contains no restic, no Discord webhook and no marker. Backup
-alerting is zerobyte's own per-schedule failure/warning notifications through
-the existing healthy Discord destination id 1 (start/success silent); the
-owner explicitly accepted that a silently stopped or disabled
-zerobyte/schedule (or a broken destination) alerts nobody. A restic
-integrity-check job for this repo stays **deferred while JobScheduler is
-stopped** (approved deferral, not an open choice).
+- cron `10 03 * * *` Europe/Paris (first scheduled run:
+  2026-12-21 03:10 Europe/Paris), zerobyte retention `keepLast 30`,
+  `maxRetries 2` / `retryDelay 15`;
+- include `/auto`, exclude `/auto/.tmp-*` (plus the runner-side exact-pair
+  prune keeping the newest 3 pairs; the preserved pre-cutover artifacts in
+  the parent dir are outside `auto/` and are never matched) — and **never**
+  the live raft data dir (no live `/openbao/data` copy is mounted anywhere);
+- pre-backup webhook `POST http://openbao-snapshot:8080/snapshot` with
+  `Authorization: Bearer` (value from the deployment `.env`, never printed);
+  a non-2xx fails the backup before restic runs;
+- Discord destination id 1 assigned **warning/failure only**
+  (start/success silent), read-back verified.
 
-### Gates before any of this becomes live
+**Owner decision 2026-12-20 (standing): no independent runner freshness
+probe.** The runner contains no restic, no Discord webhook and no marker.
+Backup alerting is zerobyte's own per-schedule failure/warning notifications
+through the existing healthy Discord destination id 1; the owner explicitly
+accepted that a silently stopped or disabled zerobyte/schedule (or a broken
+destination) alerts nobody. A restic integrity-check job for this repo stays
+**deferred while JobScheduler is stopped** (approved deferral, not an open
+choice).
 
-Escrow is **SATISFIED** (owner decision 2026-12-20): the offline encrypted
-copies of `init-keys.json` (Shamir shares + root token) and the restic
-password live on a **USB key kept off-host, owner-maintained** — the owner
-periodically confirms the key exists, is readable, and holds current copies
-(non-secret documented procedure only; the PR creates no escrow copy). The
-remaining standing gate is the **separate owner apply approval**, which
-applies in front of **every** apply step below. The sequence aligns with
-BACKUP-DESIGN.md §4 and is deliberately **credential-first**: the AppRole is
-created before any `.env` that references it, and the runner never starts
-before its credentials and capability are verified:
+### The owner-approved apply — performed 2026-12-20, step by step
 
-1. Merge the PR → Arcane syncs both projects (**files only**;
-   `redeployPolicy=never` means nothing runs yet).
-2. Owner creates the runner `auto/` staging directory mode 0700 and runs
-   `openbao/backup/bootstrap.sh` with root, **one time**, creating
-   `openbao-backup-policy` and the `openbao-backup` AppRole. Root is used
-   only for this owner-run provisioning step.
-3. Owner generates the 30-day SecretID and writes the complete deployment
-   `.env` mode 0600: AppRole pair, webhook secret, and the exact Arcane
-   `lastSyncCommit` as `OPENBAO_SOURCE_COMMIT`
-   (repeated at every future config/kit rollout). No secret values go into
-   git or logs.
-4. Owner performs the **read-first capability test** with the new AppRole
-   against the official snapshot endpoint; `sudo` is added only if the save
-   provably fails without it and the verified minimum is recorded. Any
-   manual test snapshot follows the runbook's manifest requirements.
-5. Owner manually redeploys **OpenBao** with the complete `.env`, starting
-   the runner; verify `GET /health` inside the docker network, the runner
-   image digest against the compose-pinned reference, and `restic version`.
-6. Explicit **zerobyte redeploy** (per policy) applies `provisioning.json`:
-   `openbao-in-pi` repo (path `openbao`, `isExistingRepository: false` —
-   `restic init` on first apply with the org password) and the `openbao`
-   volume (`/openbao-snapshots`); then the owner creates the backup job +
-   webhook header + Discord routing in the zerobyte UI/API (reuse the
-   existing healthy destination; warning/failure on, start/success silent).
-7. Verify and rehearse: repo reachability is proven by zerobyte's own
-   **Backup now** test (the runner carries no restic — the freshness probe
-   was removed by owner decision) → first real snapshot + manifest →
-   owner-scheduled quarterly **scratch restore rehearsal** (runbook §6, not
-   yet run) → evidence recorded here, same as the santa rollout.
+Both standing prerequisites were in place before any apply step: the
+**escrow** (owner decision 2026-12-20 — offline encrypted copies of
+`init-keys.json` and the restic password on a **USB key kept off-host,
+owner-maintained**; the owner periodically confirms the key exists, is
+readable, and holds current copies — non-secret documented procedure only)
+and the **separate owner apply approval**. Every step below was explicitly
+owner-approved and executed in the credential-first order of
+BACKUP-DESIGN.md §4:
+
+1. **Merge → sync (files only):** both gitops syncs (OpenBao, Backup)
+   advanced to `f5fd3005bc91c96fb6811f966e3dcfc361bd6ed8` with
+   `redeployPolicy=never` on both — nothing auto-applied.
+2. **Identity first (root, one-time, owner-run):** the runner `auto/`
+   staging dir was created at
+   `/home/yann/Documents/selfhosted-deployments-state/OpenBao/backups/auto`
+   mode 0700, beside the preserved pre-cutover artifacts (untouched);
+   `openbao/backup/bootstrap.sh` ran once with root (token never printed or
+   stored), creating `openbao-backup-policy` and the `openbao-backup`
+   AppRole; role TTLs verified live: token 15m / max 30m / SecretID 30d.
+3. **Deployment `.env` (0600, gitignored):** 30-day SecretID + webhook
+   secret staged into the Arcane-managed `.env`; AppRole login verified.
+   No secret values in git or logs.
+4. **Read-first capability test — PASSED:** the read-only policy suffices
+   for the official raft snapshot save (HTTP 200, gzip magic, ~140 KB);
+   `sudo` NOT granted; the test token was revoked and the test artifact
+   removed.
+5. **Manual OpenBao redeploy:** the `open_bao` container was NOT recreated
+   (service config unchanged — no reseal, no unseal needed;
+   `/v1/sys/health` 200 initialized/unsealed/not-standby). The
+   `openbao-snapshot` runner started: healthy, image digest exactly
+   `openbao-snapshot-runner@sha256:418db9cefcf4e499c461a299d8ea5a70f7b3776fa74f4b96f8b67b112061a771`,
+   no restic in the image, `/health` 200, `auto/` 0700.
+6. **Explicit zerobyte redeploy:** recreated the zerobyte container
+   (`cbbb2475a048…`, created 2026-12-20T17:29:47+01:00); startup log
+   `Synchronized 3 provisioned repositories and 3 provisioned volumes`. New
+   resources live: repository "OpenBao in Pi" (id
+   `01a29449-c8f1-720d-9e48-a50bb7e70050`, shortId `zE2-Y3Xl`, rest path
+   `openbao`, status healthy, `provisioningId` set) and volume "OpenBao"
+   (id 8, shortId `fuxrWCZB`, `/openbao-snapshots`, `provisioningId` set).
+   All pre-existing repositories/volumes/jobs untouched; santa prod
+   container `e804417d` and DB size unchanged; public santa health 200.
+7. **Job + webhook + Discord routing:** created as recorded above.
+8. **Backup-now test — SUCCEEDED** (task
+   `01a2944b-07c5-77db-83e7-fcabe04f49b4`): the pre-webhook fired, the
+   runner produced `openbao-20261220T163114Z.snap` (149,539 bytes, gzip) +
+   `openbao-20261220T163114Z.manifest.json` (2,664 bytes) in `auto/`
+   (mode 0600); the manifest sha256 matches the snap byte-for-byte;
+   `source_git_commit` = `f5fd3005bc91c96fb6811f966e3dcfc361bd6ed8` (the
+   synced era); the inventory is metadata-names-only (24 KV names, depth-2
+   bounded/truncated as designed; 9 AppRole role names including
+   `openbao-backup`; no values). Restic snapshot `70de09a0` captured exactly
+   `/openbao-snapshots/auto` with the two files — nothing else, no parent
+   artifacts. Next nightly run: 2026-12-21 03:10 Europe/Paris.
+
+**Gates that remain:** the quarterly scratch restore rehearsal
+(owner-scheduled, not yet run — RESTORE-RUNBOOK.md §6) and the revocation of
+the temporary zerobyte admin API key (pending owner action, same as the
+santa apply's pending revocation). Escrow is in place (USB key, above); no
+further apply gates are open.
 
 ## Behavior and rollback
 
