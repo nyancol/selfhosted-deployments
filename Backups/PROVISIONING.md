@@ -71,32 +71,44 @@ Notes:
 - The preprod stack's volume
   (`secret-santa-preprod_secret-santa-preprod-data`) is not backed up either.
 
-### App-consistent snapshot — pending on the app PR
+### App-consistent snapshot — contract set, apply + secret staging pending
 
-The app-consistent snapshot method is selected, but its configuration is
-NOT in this PR and cannot be: the webhook endpoint origin/path, the measured
-`WEBHOOK_TIMEOUT`, network reachability details and the scoped hook secret
-are being designed in the secret-santa app PR. Webhooks are also per-backup-job
-settings, and jobs are not file-provisionable in v0.46.0 (UI/API-managed).
+The santa operator has fixed the webhook integration contract; the endpoint
+itself ships in the app PR (not yet open). What this PR already carries:
 
-When the app PR lands, apply these pieces (all in the Backups/zerobyte
-deployment, none in provisioning.json):
+- zerobyte env (compose, proposal-only): `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000`
+  and `WEBHOOK_TIMEOUT=60`. The origin is the santa container itself — both
+  stacks are on `caddy_public` (verified reachable from zerobyte read-only),
+  so no shared-network or `extra_hosts` change is needed. The public Caddy
+  fallback `https://santa.patates.club/...` is NOT proposed.
+- 60 s is the upstream default and the operator's minimum (the snapshot is
+  expected to take seconds). The final timeout must be **measured after
+  deployment and adjusted before relying on it** — no measurement has
+  happened yet.
 
-1. `WEBHOOK_ALLOWED_ORIGINS=<scheme://host:port of the santa hook endpoint>`
-   in zerobyte `environment:` (comma-separated if more than one).
-2. If zerobyte reaches the hook via the host, `extra_hosts:
-   - "host.docker.internal:host-gateway"`; if via a docker network, confirm
-   santa's hook endpoint is reachable from zerobyte's network attachment
-   (zerobyte is on `caddy_public`).
-3. `WEBHOOK_TIMEOUT` set to the value measured against the app's snapshot
-   endpoint (default is 60 s — do not leave a default for a snapshot that
-   can exceed it).
-4. Pre/post-backup webhook URLs + headers on the santa backup job (Advanced
-   section), with a scoped `X-Zerobyte-Hook-Secret` header secret held
-   in OpenBao — never a reusable account password or long-lived token, and
-   never a secret value committed here.
+Apply-time steps (per-job, UI/API — jobs and webhooks are not
+file-provisionable in v0.46.0), after the app PR's endpoint is live:
 
-Until then the santa backup (once applied) would run crash-consistent only.
+1. Pre-backup webhook URL: `POST http://santa:3000/api/v1/backup/snapshot`.
+   No post-backup webhook — the operator specified none; do not invent one.
+2. Authorization header: `Authorization: Bearer <SNAPSHOT_HOOK_TOKEN>`.
+   The app endpoint fails closed (rejects everything) while the token is
+   unset/empty, so a mis-staged secret fails the backup loudly instead of
+   snapshotting unauthenticated.
+3. Secret staging (owner/operator, before the job is saved with the
+   header): the value is scoped in OpenBao at `secret/santa/prod/backup`
+   field `hook_secret` (preprod twin `secret/santa/preprod/backup`); the
+   prod-entrypoint overlay delivers it to the app as `SNAPSHOT_HOOK_TOKEN`.
+   Zerobyte stores webhook header values as plaintext in its DB and webhooks
+   are not file-provisioned, so the same value must be injected into the job
+   header through the approved UI/API secret-handling flow — never into git,
+   compose, provisioning.json or logs. The value stays out of this repo.
+
+Snapshot semantics (for verification after apply): the endpoint runs an
+online better-sqlite3 `db.backup()` to a temp file in `/data`, fsync +
+atomic rename to `/data/app-backup.db`, then `PRAGMA integrity_check`; any
+failure or non-ok integrity returns non-2xx, which fails the pre-backup
+hook and stops the backup before restic runs.
 
 ## Behavior and rollback
 

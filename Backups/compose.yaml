@@ -21,6 +21,15 @@ services:
       # UI-created resources have none), so listing those would insert
       # duplicates — they stay UI-managed until upstream supports adoption.
       - PROVISIONING_PATH=/config/provisioning.json
+      # Backup webhooks for the santa pre-backup app-consistent snapshot
+      # (PROPOSAL; applies only with the same explicit owner redeploy).
+      # Origin = the santa container itself: both stacks sit on caddy_public
+      # (verified reachable from zerobyte), so no extra_hosts is needed.
+      # 60s is the upstream default and the santa operator's minimum;
+      # re-measure against the real snapshot after apply and adjust before
+      # relying on it.
+      - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000
+      - WEBHOOK_TIMEOUT=60
     networks:
       - caddy_public
     volumes:
