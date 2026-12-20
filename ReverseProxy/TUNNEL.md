@@ -1,7 +1,8 @@
 # Cloudflare tunnel as code — migration runbook
 
-Status: **proposed, not live.** This runbook is written for the owner (the
-only person who runs syncs/redeploys). Nothing in it has been executed.
+Status: **applied 2026-12-20** (PR #25 merged; the tunnel runs locally
+managed). The sequence below stays as the reference for reruns — a lost
+credentials file, a rollback, or a future re-adoption.
 
 ## Why
 
@@ -79,6 +80,29 @@ Never touch containers from the git checkout; deploys happen only via Arcane.
 
    If the printed id does not match, stop — do not proceed.
 
+   **Then grant the container user read access — hard requirement, not
+   optional.** The `cloudflare/cloudflared` image runs as nonroot
+   **uid 65532**: a 0600 file owned by the host user is unreadable inside
+   the container, and cloudflared crash-loops with
+   `couldn't read tunnel credentials ... permission denied`, taking the
+   front door down (this exact failure happened on 2026-12-20 — see the
+   incident note below). Pick ONE of:
+
+   ```sh
+   FILE="$STATE/7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e.json"
+
+   # Option A (needs root): hand the file to the container uid; keeps 0600.
+   sudo chown 65532:65532 "$FILE"
+
+   # Option B (works as the owning user, no root): grant only uid 65532
+   # read on the file plus traverse on the state dir — no world access.
+   setfacl -m u:65532:r "$FILE"
+   setfacl -m u:65532:x "$STATE"
+   ```
+
+   Both options keep the file unreadable to every other user (0600, or 0600
+   plus a single-user ACL). Do this **before** the redeploy in step 5.
+
 3. **Add `CLOUDFLARED_STATE` to the live `.env`** (see `.env.sample` for the
    canonical block). Keep `CLOUDFLARE_TUNNEL_TOKEN` in the live `.env`: it is
    no longer consumed by compose, but it is the recovery/decode source if the
@@ -95,12 +119,40 @@ Never touch containers from the git checkout; deploys happen only via Arcane.
    standard flow). This applies the new compose (no `--token`, credentials
    mount) and recreates cloudflared in locally-managed mode.
 
-6. **Confirm the tunnel came up locally managed**: container logs should show
-   the configuration loaded from `/etc/cloudflared/config.yml` (and no
-   remotely-managed/config-push activity). Remote dashboard ingress edits
-   stop applying from this point.
+6. **Confirm the tunnel came up locally managed**: `docker logs
+   reverse_proxy_cloudflared` must show **`Updated to new configuration`**
+   followed by the full ingress list from `config.yml` — that line is the
+   proof the locally-managed config actually loaded (see also the
+   verification checklist). If the logs instead show
+   `couldn't read tunnel credentials ... permission denied`, the decode
+   step's read-access grant was skipped or incomplete. Remote dashboard
+   ingress edits stop applying from this point.
+
+## Incident 2026-12-20: container could not read the credentials file
+
+The first migration redeploy crash-looped for about a minute (21:12–21:13
+UTC): the credentials JSON had been written mode 0600 owned by the host
+user, but the `cloudflare/cloudflared` image runs as nonroot **uid 65532**,
+so cloudflared could not read its tunnel credentials and exited in a loop
+(`couldn't read tunnel credentials ... permission denied`). During the loop
+the tunnel was down and the front door answered **Cloudflare 530**. The
+coordinator granted the container uid read access on the host and recovery
+was automatic — `restart: unless-stopped` brought cloudflared back as soon
+as the file became readable.
+
+Lesson, folded into step 2 of the sequence: granting uid 65532 read access
+to the credentials file is a **mandatory** part of the decode step, done
+before the redeploy — not an afterthought to apply during an outage.
 
 ## Verification checklist (per hostname)
+
+**Before any curl: prove the config loaded.** `docker logs
+reverse_proxy_cloudflared` must show **`Updated to new configuration`**
+followed by the full ingress list from `config.yml` — that line is the
+proof the locally-managed configuration actually loaded (without it, curl
+results say nothing about local mode). No such line, or
+`couldn't read tunnel credentials ... permission denied` instead, means
+step 2's read-access grant was skipped or incomplete.
 
 **Baseline before the switch (coordinator curl, 2026-12-20):** the prod
 hostnames `brique`, `places` and `santa` return 200; the three staging
