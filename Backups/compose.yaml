@@ -14,15 +14,21 @@ services:
     environment:
       - TZ=Europe/Paris
       # Declarative provisioning (zerobyte docs: guides/provisioning). The file
-      # manages LGTM (applied) and PROPOSES the Secret Santa repository/volume
-      # (NOT yet applied: needs an explicit owner apply via manual Arcane
-      # gitops sync + zerobyte redeploy). v0.46.0 startup sync adopts nothing
+      # manages LGTM (applied) and PROPOSES the Secret Santa repository/volume.
+      # MERGE RISK: the live Backup gitops sync has autoSync=true and
+      # redeployPolicy=running, so merging this file alone is NOT inert — the
+      # next auto sync can redeploy zerobyte and apply these entries. PR is
+      # blocked until the owner sets the manual policy or approves auto-apply.
+      # Explicit owner apply = manual Arcane gitops sync + zerobyte redeploy.
+      # v0.46.0 startup sync adopts nothing
       # (it matches rows with provisioning_id set, and the 9 existing
       # UI-created resources have none), so listing those would insert
       # duplicates — they stay UI-managed until upstream supports adoption.
       - PROVISIONING_PATH=/config/provisioning.json
       # Backup webhooks for the santa pre-backup app-consistent snapshot
-      # (PROPOSAL; applies only with the same explicit owner redeploy).
+      # (PROPOSAL; takes effect at whatever redeploy applies this file — see
+      # the MERGE RISK note above: not gated to the manual owner step while
+      # the live autoSync/redeployPolicy stays as is).
       # Origin = the santa container itself: both stacks sit on caddy_public
       # (verified reachable from zerobyte), so no extra_hosts is needed.
       # 60s is the upstream default and the santa operator's minimum;

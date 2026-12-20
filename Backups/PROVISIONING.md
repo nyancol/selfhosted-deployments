@@ -44,16 +44,45 @@ to preserve:
 - the vaultwarden repository config carries explicit
   `uploadLimit`/`downloadLimit` objects with `enabled: false`.
 
-## Secret Santa entries (PROPOSAL-ONLY, not yet applied)
+## Secret Santa entries (PROPOSAL-ONLY; PR blocked from merge on live policy)
 
-The santa entries in `provisioning.json` are a **proposal**: current production
-approval is LGTM-only, and merging this PR applies nothing. Applying them
-requires a separate explicit owner step — manual Arcane gitops sync + zerobyte
-project redeploy/recreate — followed by runtime/health checks and exact-delta
-verification (zerobyte logs `Synchronized 2 provisioned repositories and 2
-provisioned volumes`; then verify the new rows: repo `secret-santa-in-pi`
-restic-init'd at `http://192.168.1.121:8000` path `secret-santa`, volume
-`santa` mounted at `/santa-data`). There is no automatic apply on merge.
+The santa entries in `provisioning.json` are a **proposal**: current
+production approval is LGTM-only. The entries stay visible here as proposed
+desired state, but **merging this PR alone is NOT inert under the current
+live Arcane policy** — see the risk below.
+
+### Live-policy merge risk (BLOCKED from merge until the owner decides)
+
+A fresh read-only Arcane v3.3.1 API read (2026-12-20T00:40Z,
+`GET /api/agents/0/gitops/syncs`) shows the **Backup** sync (id
+`22dede6a-b271-4f27-a422-fc5664c7f876`, project
+`08b7886a-3afe-4db1-a4f2-e2aac01b11f9`) with `autoSync=true`,
+`syncInterval=5`, `redeployPolicy=running`, `redeployAfterSync=false`,
+`pullImageAfterSync=false`, branch `main`,
+`lastSyncCommit=462863c1b4be94c22665c18f5c95a1e71ecf1279`. With
+autoSync on and the running-project redeploy policy, **a merge to main can
+be picked up by the next automatic sync, which can redeploy the running
+Backup project, restart zerobyte, apply the Santa provisioning entries and
+`restic init` the new repository** — an automatic apply the owner has not
+approved. This conflicts with the owner's manual-apply-only decision, so the
+PR is **blocked from merge** until the owner either:
+
+- **(a)** disables the automatic redeploy (sets the Backup sync to the
+  approved manual policy) **before** merging, and then applies via the
+  explicit owner step below, or
+- **(b)** explicitly approves automatic apply on merge.
+
+The live sync policy is not changed by this PR; these are documentation-only
+revisions.
+
+### The owner-apply step (after (a), or as verified by (b))
+
+Apply requires the explicit owner step — a manual Arcane gitops sync +
+zerobyte project redeploy/recreate — followed by runtime/health checks and
+exact-delta verification (zerobyte logs `Synchronized 2 provisioned
+repositories and 2 provisioned volumes`; then verify the new rows: repo
+`secret-santa-in-pi` restic-init'd at `http://192.168.1.121:8000` path
+`secret-santa`, volume `santa` mounted at `/santa-data`).
 
 | Entry | id | details |
 | --- | --- | --- |
@@ -109,6 +138,25 @@ online better-sqlite3 `db.backup()` to a temp file in `/data`, fsync +
 atomic rename to `/data/app-backup.db`, then `PRAGMA integrity_check`; any
 failure or non-ok integrity returns non-2xx, which fails the pre-backup
 hook and stops the backup before restic runs.
+
+**Warning — no prod santa backup until the webhook is configured and
+verified.** Backing up the live SQLite file directly is NOT
+application-consistent: a plain file copy of `app.db` can miss transactions
+that are only in the WAL and can capture a torn state. Until the
+pre-backup snapshot webhook is live and verified end-to-end, no santa
+backup job may run against prod.
+
+**Future job selection (UI/API, when the job is created)** — paths relative
+to the volume (zerobyte mounts it at `/santa-data`):
+
+- include ONLY `/app-backup.db` (the webhook's atomic snapshot artifact;
+  `/santa-data/app-backup.db` in the container) and `/ads`
+  (`/santa-data/ads`);
+- exclude the live `app.db`, `app.db-wal`, `app.db-shm`
+  (`/santa-data/app.db*`) — they are never app-consistent and must never be
+  snapshotted directly;
+- exclude playlist content — the owner explicitly accepted no playlist
+  backup.
 
 ## Behavior and rollback
 
