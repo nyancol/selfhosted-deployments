@@ -115,6 +115,17 @@
 # SANTA STAGING DEPLOYMENT
 :8094 {
     encode zstd gzip
+
+    # Exact-path public block for the backup snapshot hook. The approved
+    # caller is direct zerobyte → santa-staging:3000 container traffic on
+    # caddy_public, which bypasses Caddy entirely; the public fallback is not
+    # approved. Respond 404 before reverse_proxy (respond sorts ahead of it in
+    # Caddy's default directive order) so the route is not publicly disclosed.
+    # Authcrunch v1.8.1 embeds Caddy v2.11.9; a bare path token matches exactly
+    # this path only — no other API path is blocked.
+    @santa_snapshot_blocked path /api/v1/backup/snapshot
+    respond @santa_snapshot_blocked 404
+
     reverse_proxy santa-staging:3000 {
         header_up X-Forwarded-Proto https
         header_up X-Forwarded-Host {host}
@@ -124,6 +135,17 @@
 # SANTA DEPLOYMENT
 :8095 {
     encode zstd gzip
+
+    # Exact-path public block for the backup snapshot hook. The approved
+    # caller is direct zerobyte → santa:3000 container traffic on
+    # caddy_public, which bypasses Caddy entirely; the public fallback is not
+    # approved. Respond 404 before reverse_proxy (respond sorts ahead of it in
+    # Caddy's default directive order) so the route is not publicly disclosed.
+    # Authcrunch v1.8.1 embeds Caddy v2.11.9; a bare path token matches exactly
+    # this path only — no other API path is blocked.
+    @santa_snapshot_blocked path /api/v1/backup/snapshot
+    respond @santa_snapshot_blocked 404
+
     reverse_proxy santa:3000 {
         header_up X-Forwarded-Proto https
         header_up X-Forwarded-Host {host}

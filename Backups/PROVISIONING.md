@@ -126,8 +126,19 @@ Notes:
 ### App-consistent snapshot — contract set, apply + secret staging pending
 
 The santa operator has fixed the webhook integration contract; the endpoint
-itself ships in the app PR (not yet open). What the merged provisioning
-state already carries:
+ships in the secret-santa app PR (secret-santa#66, head
+`48133aeb4d11c2e52d7253e97a786f638be5ec54` — CI green, **not merged** as of
+2026-12-20, so no app behavior is live yet).
+
+The owner chose to block the hook's public path at Caddy first (ReverseProxy
+PR in this repository, **not merged** — the block is proposed, not live): the
+public santa sites (`:8094` staging, `:8095` prod) return `404` for exactly
+`/api/v1/backup/snapshot` before the reverse_proxy handler, so the route is
+not publicly disclosed. The approved webhook origin is unchanged and
+unaffected: direct zerobyte → santa container traffic to
+`http://santa:3000` (`http://santa-staging:3000` for the preprod hook twin),
+which bypasses Caddy entirely. What the merged provisioning state already
+carries:
 
 - zerobyte env (compose, merged desired state — not yet in the running
   container): `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000`
