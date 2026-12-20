@@ -49,8 +49,9 @@ to preserve:
 The santa entries in `provisioning.json` are merged desired state on main
 (PR #10, merge commit
 `3246959f0fd6b447988ae209736902f074791946`, merged 2026-12-20T00:47:49Z)
-and are now **applied**: the owner executed the explicit apply step on
-2026-12-20 — the apply recreated the zerobyte container as
+and are now **applied**: the apply was **owner-approved and run by the
+approved operator** on 2026-12-20 — the apply recreated the zerobyte
+container as
 `8b99dac966eb753ce8d03398b10ed1447e3d0eb7d79e8c6ceccd1d9284a60ffd` at
 2026-12-20T10:55:10Z, and the running container carries the read-only
 `/santa-data` mount and `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000` /
@@ -58,8 +59,9 @@ and are now **applied**: the owner executed the explicit apply step on
 Pi REST server answers `santa/config=200` and `places/config=200`. The
 backup job, a first manual snapshot and a scratch restore rehearsal
 followed the same day — evidence in the snapshot section below. Still
-explicitly open: monitoring/notification coverage for the job, and backup
-coverage of the OpenBao platform itself.
+explicitly open: notification repair/assignment for the job (monitoring),
+backup coverage of the OpenBao platform itself, and revocation of the
+temporary zerobyte API key (see the apply record below).
 
 ### Live-policy status: merged state file-syncs automatically; apply requires a manual redeploy
 
@@ -97,8 +99,9 @@ Post-merge state, re-read read-only from Arcane before this doc edit
   container.)
 
 Therefore: **the merged desired state sat in the Backups project files
-(auto sync completed at 2026-12-20T00:52:34Z) until the explicit owner
-manual redeploy — which was performed at 2026-12-20T10:55:10Z** (container
+(auto sync completed at 2026-12-20T00:52:34Z) until the owner-approved
+manual redeploy — run by the approved operator at
+2026-12-20T10:55:10Z** (container
 `8b99dac966eb753ce8d03398b10ed1447e3d0eb7d79e8c6ceccd1d9284a60ffd`), when
 provisioning applied at container startup.
 Automatic apply-on-merge remains impossible under this policy; if the
@@ -106,14 +109,16 @@ policy is ever changed back (or to any auto-redeploy mode), the
 apply-is-gated warning returns and further merges of provisioning changes
 must be re-gated the same way.
 
-### The owner-apply step — performed 2026-12-20
+### The owner-apply step — performed 2026-12-20 by the approved operator
 
 Apply is the explicit owner step — a manual Arcane gitops sync +
 zerobyte project redeploy/recreate — followed by runtime/health checks and
 exact-delta verification (zerobyte logs `Synchronized 2 provisioned
 repositories and 2 provisioned volumes`; then verify the new rows: repo
 `secret-santa-in-pi` restic-init'd at `http://192.168.1.121:8000` path
-`secret-santa`, volume `santa` mounted at `/santa-data`).
+`secret-santa`, volume `santa` mounted at `/santa-data`). It was
+**owner-approved and run by the approved operator**; the Arcane
+provisioning apply itself used **no zerobyte API key**.
 
 Performed 2026-12-20: the apply recreated the zerobyte container as
 `8b99dac966eb753ce8d03398b10ed1447e3d0eb7d79e8c6ceccd1d9284a60ffd` at
@@ -189,9 +194,18 @@ health returned HTTP 200 with db ok; spot counts showed 14 users and
 afterwards; prod (container `e804417d`, DB size/mtime) was unchanged
 throughout.
 
-**Still explicitly open:** monitoring/notification coverage for the santa
-backup job, and backup coverage of the OpenBao platform itself. No token
-values are recorded anywhere in this repo.
+**Monitoring inventory (read-only, 2026-12-20 — nothing changed):**
+notification destination id `1` (`discord`) is **enabled** but
+`status=error` from a 2026-12-18 Docker DNS failure; santa job `8WfAP7pV`
+currently has **no notification assignments**. A fresh read-only
+`nslookup` from the zerobyte container now resolves `discord.com`. No test
+notification was sent and no notification change is approved — the owner
+wants to keep Discord; repair/re-assignment and any freshness probe still
+require explicit approval.
+
+**Still explicitly open:** notification repair + assignment for the job,
+and backup coverage of the OpenBao platform itself. No token values are
+recorded anywhere in this repo.
 
 The owner chose to block the hook's public path at Caddy first, and that
 block is now **merged and live**: ReverseProxy PR #12 in this repository
@@ -257,13 +271,15 @@ carries:
   `01a2931b-0f86-7162-bc6f-a1554e151cc1`) succeeded, so the hook also
   completed within the 60 s timeout. Re-check only if job durations grow.
 
-Apply record (per-job, UI/API — jobs and webhooks are not
-file-provisionable in v0.46.0; completed 2026-12-20 after the 10:55:10Z
-zerobyte apply):
+Apply record (per-job via the **zerobyte API** — jobs and webhooks are not
+file-provisionable in v0.46.0; created/triggered 2026-12-20 by the
+approved operator after the 10:55:10Z zerobyte apply, **not through the
+browser UI**):
 
 1. Job `8WfAP7pV` (`secret-santa-backup-to-pi`), **enabled**: cron
    `40 03 * * *` Europe/Paris (next run 2026-12-21T03:40:00+01:00),
-   `keepLast 10`, `maxRetries 2` / `retryDelay 15`.
+   `keepLast 10`, `maxRetries 2` / `retryDelay 15`. Created through the
+   zerobyte API with an `X-API-Key` header.
 2. Path selection exactly as designed: include only `/app-backup.db` and
    `/ads`; exclude the live `app.db`/`app.db-wal`/`app.db-shm` and
    playlist content.
@@ -280,8 +296,21 @@ zerobyte apply):
    `SNAPSHOT_HOOK_TOKEN` to the app. Zerobyte stores webhook header values
    as plaintext in its DB and webhooks are not file-provisioned, so the
    same value must be injected into the job header through the approved
-   UI/API secret-handling flow — never into git, compose,
+   API secret-handling flow — never into git, compose,
    provisioning.json or logs. The value stays out of this repo.
+5. Manual first run — **done (2026-12-20)**: task
+   `01a2931b-0f86-7162-bc6f-a1554e151cc1` triggered through the same
+   zerobyte API (`X-API-Key`) **succeeded** — snapshot `7cf9bdde`
+   (first-run evidence above).
+
+API key used for the job/task calls: the short-lived zerobyte admin key
+held in OpenBao (KV path `secret/tooling/zerobyte-admin`), granting a
+temporary single-path super-operator grant, sent as `X-API-Key`. **As of
+2026-12-20 the owner has NOT yet revoked this key in zerobyte Settings** —
+the KV entry and the temporary grant remain in place pending revocation
+(cleanup must not be claimed until the owner confirms revocation). The
+key value is never recorded anywhere in this repo; the Arcane provisioning
+apply itself used no zerobyte API key.
 
 Snapshot semantics (mechanism confirmed on the first real run): the
 endpoint runs an
