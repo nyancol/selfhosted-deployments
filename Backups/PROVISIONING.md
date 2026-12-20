@@ -33,9 +33,9 @@ them in the file would therefore INSERT duplicate rows at the next startup
 (and `restic init` any repo entry with `isExistingRepository: false`). There is
 no upstream-supported way to adopt or export UI-created resources; direct
 database tagging (`provisioning_id`) was rejected by the owner until supported
-upstream, so they stay UI-managed. The `openbao` entries are applied (see
-their section below); the `brick` entries are the newest addition and are
-**not applied** (see the Brick section).
+upstream, so they stay UI-managed. The `openbao` and `brick` entries are
+applied (see their sections below — brick with the 2026-12-20T18:34:35 CET
+owner-approved redeploy).
 
 A future full mirror must reproduce the live values exactly. Known live facts
 to preserve:
@@ -484,30 +484,30 @@ the temporary zerobyte admin API key (pending owner action, same as the
 santa apply's pending revocation). Escrow is in place (USB key, above); no
 further apply gates are open.
 
-## Brick entries (decided desired state — NOT applied; merge file-syncs only, every apply step is owner-gated)
+## Brick entries (merged desired state; APPLIED 2026-12-20 — the owner-approved 18:34:35 CET redeploy recreated zerobyte with the Brick mount, origin and provisioning entries live)
 
 The brick entries in `provisioning.json` (plus the compose mount and the
 webhook origin) are the decided desired state for Brick Master Tracker
-backups, recorded **unapplied** — owner decision 2026-12-20 (item 59):
-nightly app-consistent snapshots of the brick prod data. Nothing in the
-running zerobyte changes when this merges: while the Backup project's
-`redeployPolicy=never` holds (owner, 2026-12-20T00:42Z — still verified as
-the standing policy), a merge only file-syncs within 5 minutes
-(`autoSync=true`, `syncInterval=5`) and provisioning applies only via a
-separate, explicit owner-approved manual redeploy. The split to keep honest:
-
-| | State |
-| --- | --- |
-| **Merged desired state** (this PR's files, on main after merge) | `provisioning.json` repository `brick-in-pi` + volume `brick`; `compose.yaml` mount `/brick-data:ro` + external volume + `WEBHOOK_ALLOWED_ORIGINS` brick origin |
-| **Unapplied runtime** (running zerobyte, after merge) | no brick repository, volume, job, schedule, webhook or snapshot; no `/brick-data` mount; no brick origin in the container env — until the owner-approved manual redeploy |
+backups — owner decision 2026-12-20 (item 59): nightly app-consistent
+snapshots of the brick prod data — and they are now **applied**: the
+owner-approved Backups manual redeploy at 2026-12-20T18:34:35 CET
+recreated the zerobyte container with the Brick volume mounted read-only
+at `/brick-data`, `WEBHOOK_ALLOWED_ORIGINS` including
+`http://brick-tracker:5000`, repository `brick-in-pi` restic-initialized
+on the Pi REST server (`brick/config` answered 200) and all four
+provisioned repositories and all four provisioned volumes synchronized at
+startup. The merge that landed these files (PR #21, `6a96ccf`) had only
+file-synced them — the apply stayed owner-gated and happened as an
+explicit, separate manual redeploy; the standing `redeployPolicy=never`
+policy was never relaxed.
 
 The 9 UI-managed resources stay untouched (no adoption, no duplicates, no
-deletions); the applied santa/lgtm/openbao entries are byte-for-byte
+deletions); the pre-existing santa/lgtm/openbao entries are byte-for-byte
 unchanged.
 
 | Entry | id | details |
 | --- | --- | --- |
-| repository | `brick-in-pi` | backend `rest`, url `http://192.168.1.121:8000`, path `brick`, `isExistingRepository: false` (first apply runs `restic init` there, organization-level password — same rule as the santa and lgtm repositories) |
+| repository | `brick-in-pi` | backend `rest`, url `http://192.168.1.121:8000`, path `brick`, `isExistingRepository: false` — applied: the first apply ran `restic init` there (organization-level password — same rule as the santa and lgtm repositories; `brick/config` answered 200) |
 | volume | `brick` | backend `directory`, path `/brick-data`, backed by the read-only compose mount of external volume `brick-tracker_brick-tracker-data` (owned by the brick-tracker stack; zerobyte never creates or writes it) |
 
 Notes:
@@ -516,14 +516,14 @@ Notes:
   schema rejects `readOnly: true`); read-only enforcement is the compose
   `:ro` mount alone — same as santa.
 - **Ordering gate — resolved 2026-12-20:** the external volume
-  `brick-tracker_brick-tracker-data` now **exists and holds prod data** —
+  `brick-tracker_brick-tracker-data` **exists and holds prod data** —
   the canonical bind→volume swap merged in Brick-Master-Tracker PR #22
   (`c89178b4`,
   https://github.com/nyancol/Brick-Master-Tracker/pull/22) and the brick
-  Arcane project runs it live (owner-approved redeploys 18:26/18:33 CET).
-  The Backups redeploy that lands the `/brick-data:ro` mount can therefore
-  proceed without the external-volume-not-found startup failure that the
-  ordering gate guarded against.
+  Arcane project ran it live (owner-approved redeploys 18:26/18:33 CET).
+  The Backups redeploy therefore landed the `/brick-data:ro` mount at
+  18:34:35 CET without the external-volume-not-found startup failure that
+  the ordering gate guarded against.
 - The brick preprod volume (`brick-preprod_brick-tracker-preprod-data`) and
   the dev checkout data stay **not backed up** — disposable by design, never
   a restore source or target for prod.
@@ -544,20 +544,33 @@ santa/places pattern: **each app repo owns its compose**, so the swap lives
 in Brick-Master-Tracker and the mirror copy this repo briefly recorded
 (the former `brick-tracker/compose.yaml`) was removed once PR #22 merged.
 
-The **migration runbook of record** (stop, copy the complete bind-dir
-contents — `brick.db`, `brick.db-wal`, `brick.db-shm`, `uploads/` —
-integrity-check the copy, switch the compose, manual redeploy, verify
-`/api/healthz` + data, quarantine the old bind dir) is
-[brick-tracker/MIGRATION.md](../brick-tracker/MIGRATION.md) in this repo —
-it now carries the **execution record**: the migration ran 2026-12-20
-~18:26–18:34 CET on explicit owner order (volume created and populated,
-checksums matched except the derived `-shm` touched by the read-only
-verification open, `integrity_check` ok, row counts identical on all 8
-tables, container recreated on the volume, `healthz` 200, image rebuilt
-18:33:56 CET with the endpoint code). The Brick-Master-Tracker ops-data
-skill (`.agents/skills/ops-data/SKILL.md`) remains the **restore** runbook
-of record; it carries no migration section (Brick PR #22 merged with the
-compose commit only).
+### Brick migration executed — the durable record (2026-12-20, ~18:26–18:34 CET, explicit owner order via item 59)
+
+The one-time bind→volume migration (cold-copy sequence: stop brick, copy
+the complete bind-dir contents, integrity-check, switch compose, recreate,
+verify, quarantine) **executed on explicit owner order via item 59**:
+
+- external volume `brick-tracker_brick-tracker-data` created and populated
+  from the bind dir with checksum-verified contents (only the derived
+  `-shm` sidecar differed — the read-only verification open had touched
+  it; it is rebuildable);
+- `PRAGMA integrity_check` returned `ok` on the copied database; row
+  counts identical on all 8 tables;
+- the container was recreated on the volume and `GET /api/healthz`
+  answered 200; the image was rebuilt at 18:33:56 CET with the endpoint
+  code;
+- the old bind dir was **quarantined in place** — the untouched instant
+  rollback source; removing it is a later owner decision;
+- the canonical compose switch is **Brick-Master-Tracker PR #22**, merged
+  as `c89178b` (live; the app repo owns its compose).
+
+**Evidence record of record:** the app-factory manifest
+`apps/brick/app.json` → `operations.backup` in
+[nyancol/app-factory](https://github.com/nyancol/app-factory) — this block
+is the compact record, the manifest is the evidence record of record. The
+Brick-Master-Tracker ops-data skill (`.agents/skills/ops-data/SKILL.md`)
+remains the **restore** runbook of record; it carries no migration section
+(Brick PR #22 merged with the compose commit only).
 
 ### Canonical compose home — resolved (owner ruling)
 
@@ -567,8 +580,10 @@ The merge-time owner question recorded when the brick entries landed here
 each app repo owns its compose (santa/places pattern), and Brick
 PR #22 (`c89178b4`) is the canonical volume swap — merged and live (brick
 Arcane redeploys 2026-12-20 18:26/18:33 CET). The former
-`brick-tracker/compose.yaml` mirror in this repo is removed (the
-runbook — `brick-tracker/MIGRATION.md` — stays); the
+`brick-tracker/compose.yaml` mirror in this repo is removed, and the
+short-lived `brick-tracker/MIGRATION.md` runbook copy went with it — its
+execution record lives in the "Brick migration executed" block above and
+in the app-factory manifest's `operations.backup`; the
 auto-redeploy risk flagged then (redeployPolicy=always would have applied
 the swap onto an empty volume) did not turn into an unapproved cutover —
 the swap went live through owner-approved redeploys.
@@ -580,10 +595,11 @@ The owner decided the santa-proven method: zerobyte's fail-closed
 online better-sqlite3 `db.backup()`/`VACUUM INTO` artifact with fsync +
 atomic rename and gates success on `PRAGMA integrity_check`; any failure
 returns non-2xx and stops the backup before restic runs. The brick endpoint
-itself ships in the application repository (Brick-Master-Tracker PR —
-handled separately by the BrickTracker operator); until it is merged, live
-and verified, the hook path, timeout measurement and secret staging cannot
-be set up. The webhook contract mirrors santa's: origin
+ships in the application repository (Brick-Master-Tracker, handled by the
+BrickTracker operator); its code went live with the brick image rebuilt at
+18:33:56 CET (execution record above). The hook path, timeout measurement
+and secret staging still await the owner-gated job creation (gates below).
+The webhook contract mirrors santa's: origin
 `http://brick-tracker:5000` (the brick container itself — service/container
 name `brick-tracker`, internal port 5000, verified 2026-12-20 from the app
 compose, not assumed), over the shared `caddy_public` network zerobyte and
@@ -592,22 +608,23 @@ no `extra_hosts`, no new network). `WEBHOOK_TIMEOUT=60` stays (upstream
 default; re-measure against the real snapshot before relying on it — santa's
 ran in 25 ms). The hook secret will be staged app-side (santa precedent:
 OpenBao KV under the app's prod path, delivered by the app's entrypoint;
-the brick operator fixes the exact path/field with the endpoint PR) and
+the exact path/field follows the endpoint code now live in the brick
+image, rebuilt 18:33:56 CET) and
 injected into the job header via the approved secret-handling flow — never
 into git, compose, provisioning.json or logs (zerobyte stores hook header
 values as plaintext).
 
-**Warning — no prod brick backup job until the endpoint is live and
-verified end-to-end.** A plain file copy of the live SQLite `brick.db` is
+**Warning — no prod brick backup job until the owner gates below pass.**
+A plain file copy of the live SQLite `brick.db` is
 NOT application-consistent (transactions can sit only in the WAL; a torn
 state is possible). The public Caddy fallback is not approved either — the
 brick endpoint is internal-only by contract.
 
 ### Decided-but-not-created job/schedule (UI/API-managed — not file-provisionable in v0.46.0)
 
-Recorded decisions, to be created only at the owner-gated apply stage —
-**no brick job or schedule exists today** (zerobyte v0.46.0 file-provisions
-repositories and volumes only):
+Recorded decisions, to be created only at the owner-gated job-creation
+stage — **no brick job or schedule exists today** (zerobyte v0.46.0
+file-provisions repositories and volumes only):
 
 - **Cadence:** nightly 03:40 Europe/Paris (`40 03 * * *`, tz Europe/Paris —
   the santa job's slot, staggered from openbao's 03:10).
@@ -620,8 +637,8 @@ repositories and volumes only):
   directly.
 - **Not fixed by the decision:** retries (creation follows the santa
   precedent `maxRetries 2` / `retryDelay 15` unless the owner says
-  otherwise) and the hook path (the brick operator's endpoint PR decides
-  it; it is a job-level setting at creation time).
+  otherwise) and the hook path (decided from the endpoint code now live in
+  the brick image; it is a job-level setting at creation time).
 - **Creation channel:** the zerobyte UI remains a valid manual owner
   option; any API-based flow needs a fresh owner-approved credential — the
   temporary zerobyte admin key used for the santa and OpenBao rollouts is
@@ -635,18 +652,22 @@ repositories and volumes only):
 2. **Brick policy change + data migration — DONE 2026-12-20:** the
    canonical bind→volume swap merged as Brick-Master-Tracker PR #22
    (`c89178b4`) and the brick Arcane project runs it live (owner-approved
-   redeploys 18:26/18:33 CET); the runbook of record is this repo's
-   [brick-tracker/MIGRATION.md](../brick-tracker/MIGRATION.md) (execution
-   record included); the canonical compose switch is Brick-Master-Tracker
+   redeploys 18:26/18:33 CET); the execution record lives in the "Brick
+   migration executed" block above and, as the evidence record of record,
+   in the app-factory manifest (`apps/brick/app.json` →
+   `operations.backup`); the canonical compose switch is Brick-Master-Tracker
    PR #22 (`c89178b`, live).
-3. **Backups manual redeploy:** explicit owner-approved Arcane gitops sync +
-   zerobyte redeploy/recreate — mounts `/brick-data:ro`, adds the brick
-   origin to `WEBHOOK_ALLOWED_ORIGINS`, provisions repository `brick-in-pi`
-   (restic-init on first apply) and volume `brick`. Verify the exact delta:
-   new rows healthy, nine UI-managed resources untouched.
+3. **Backups manual redeploy — DONE 2026-12-20T18:34:35 CET:** the
+   owner-approved redeploy recreated zerobyte with the `/brick-data:ro`
+   mount, the brick origin in `WEBHOOK_ALLOWED_ORIGINS`, repository
+   `brick-in-pi` restic-initialized (`brick/config` 200) and all 4
+   repositories + 4 volumes synchronized at startup — the merged desired
+   state is the running state (see the section top).
 4. **zerobyte job creation** (UI/API): the decided schedule above, the
-   pre-backup webhook with bearer auth (after the endpoint PR is live),
-   secret staged and injected via the approved flow.
+   pre-backup webhook with bearer auth (the endpoint code is live in the
+   brick image since 18:33:56 CET; hook path and secret staging follow the
+   consistency-method section), secret staged and injected via the
+   approved flow.
 5. **First snapshot:** manual Backup-now run; verify the snapshot contains
    only `/brick-snapshot.db` + `/uploads` — no live DB/WAL/SHM.
 6. **Scratch restore rehearsal:** restore into an empty temp volume,
@@ -656,7 +677,7 @@ repositories and volumes only):
    id 1 (warning+failure on, start/success silent, santa pattern) to the
    brick schedule; test + read-back verification recorded at the time.
 
-### ReverseProxy verification (no Caddy change in this PR)
+### ReverseProxy verification (no Caddy change made here)
 
 Brick's public routes were verified read-only in `ReverseProxy/Caddyfile`:
 `:8090` → `brick-tracker:5000` (brick prod,
@@ -669,13 +690,14 @@ santa — whose hook answered on the public sites and needed the PR #12
 block — the brick snapshot endpoint is internal-only by contract, so the
 approved caller is direct zerobyte → `brick-tracker:5000` traffic on
 `caddy_public`, bypassing Caddy entirely. Flagged, not changed: because the
-public sites pass every path through, any future hook path on the app
-becomes publicly reachable through `:8090` (subject to the app's own bearer
-auth and its internal-only design) the moment the endpoint PR lands —
+public sites pass every path through, any hook path on the app becomes
+publicly reachable through `:8090` (subject to the app's own bearer
+auth and its internal-only design) now that the endpoint code is live in
+the brick image (rebuilt 18:33:56 CET) —
 exactly the santa situation that ended in a Caddy block. If the brick
 operator's endpoint turns out publicly reachable against its contract, a
-follow-up ReverseProxy PR is the owner's call; this PR does not touch
-Caddy. Second read-only observation: the checked-in
+follow-up ReverseProxy PR is the owner's call; no Caddy change has been
+made here. Second read-only observation: the checked-in
 `ReverseProxy/cloudflared/config.yml` routes `brique.patates.club` →
 `caddy:8088`, a port with no Caddyfile site — but the tunnel runs
 `--token` (dashboard-managed ingress) and the same file omits santa's
@@ -698,8 +720,9 @@ changed.
   false` runs `restic init` on the REST server at `http://192.168.1.121:8000`,
   path `lgtm-data`, using the organization-level restic password (no custom
   password). The santa repository follows the same rule on its first apply
-  (path `secret-santa` on the same server), and the brick repository will
-  follow it too (path `brick`) when the owner-approved Backups apply runs.
+  (path `secret-santa` on the same server), and the brick repository
+  followed it too at the 2026-12-20T18:34:35 CET apply (path `brick`,
+  restic-initialized, `brick/config` 200).
 - Rollback: remove the `PROVISIONING_PATH` environment line and the
   `./provisioning.json` mount from `compose.yaml`, redeploy. Never delete
   zerobyte rows, resources or data to roll back.

@@ -13,14 +13,15 @@ services:
       - .env
     environment:
       - TZ=Europe/Paris
-      # Declarative provisioning (zerobyte docs: guides/provisioning). The file
-      # manages LGTM, Secret Santa and OpenBao (applied) and records the
-      # Brick repository/volume as UNAPPLIED desired state (the owner's
-      # explicit manual redeploy recreated zerobyte (container
-      # 8b99dac966eb…) at 10:55:10Z with the santa entries, and the same-day
-      # OpenBao apply followed; brick applies only via a future explicit
-      # owner manual redeploy — the brick data itself is already on the
-      # external volume: Brick-Master-Tracker PR #22, live 2026-12-20).
+      # Declarative provisioning (zerobyte docs: guides/provisioning). The
+      # file manages LGTM, Secret Santa, OpenBao and Brick — all applied.
+      # The owner's explicit manual redeploys recreated zerobyte for the
+      # santa entries (container 8b99dac966eb…) at 2026-12-20T10:55:10Z,
+      # for the same-day OpenBao apply and for the Brick apply at
+      # 2026-12-20T18:34:35 CET (repository brick-in-pi restic-initialized,
+      # volume Brick live — see Backups/PROVISIONING.md; the brick data
+      # itself moved to the external volume first: Brick-Master-Tracker
+      # PR #22, live 2026-12-20).
       # MERGE NOTE: redeployPolicy=never (owner, 2026-12-20T00:42Z) still
       # means merges only file-sync (autoSync=true, syncInterval=5); any
       # future provisioning change applies only via an explicit owner manual
@@ -35,16 +36,16 @@ services:
       # the pre-webhook with bearer auth; first snapshot + scratch restore
       # rehearsal passed — see Backups/PROVISIONING.md). The
       # openbao-snapshot origin went live with the same-day OpenBao apply.
-      # Brick origin (PROPOSED, not applied — takes effect at the owner's
-      # explicit manual redeploy): origin = the brick container itself,
+      # Brick origin (APPLIED with the 2026-12-20T18:34:35 CET owner-approved
+      # redeploy): origin = the brick container itself,
       # http://brick-tracker:5000 — service/container name `brick-tracker`
       # and internal port 5000 read from the app compose (nyancol/
       # Brick-Master-Tracker compose.yaml, verified 2026-12-20, not
       # assumed); brick-tracker and zerobyte already share caddy_public
       # (the santa precedent: required shared network), so no extra_hosts
-      # or new network is needed. The brick hook path/endpoint ships
-      # separately (Brick-Master-Tracker PR) and no brick job exists until
-      # the owner gates in Backups/PROVISIONING.md pass.
+      # or new network is needed. The endpoint code went live with the
+      # brick image rebuilt at 18:33:56 CET; no brick job exists until the
+      # owner gates in Backups/PROVISIONING.md pass.
       # 60s is the upstream default and the santa operator's minimum; the
       # verified hook run took 25ms and the first job run succeeded within
       # the timeout.
@@ -74,16 +75,17 @@ services:
       # restic just snapshots the files). No playlist host directory is
       # mounted: the owner explicitly accepted no playlist backup.
       - secret-santa_secret-santa-data:/santa-data:ro
-      # Brick Tracker app data (DESIRED STATE in the Backups stack, not
-      # applied: the external volume now EXISTS and holds prod data — the
-      # canonical swap merged in Brick-Master-Tracker PR #22 (c89178b4,
+      # Brick Tracker app data (APPLIED: mounted read-only in the running
+      # zerobyte since the owner-approved Backups redeploy at
+      # 2026-12-20T18:34:35 CET). The external volume existed and held prod
+      # data before that — the canonical swap merged in Brick-Master-Tracker
+      # PR #22 (c89178b4,
       # https://github.com/nyancol/Brick-Master-Tracker/pull/22) and the
-      # brick Arcane project runs it live (owner-approved redeploys
+      # brick Arcane project ran it live (owner-approved redeploys
       # 2026-12-20 18:26/18:33 CET; each app repo owns its compose, the
-      # santa/places pattern). THIS mount still reaches the running
-      # zerobyte only at the owner-approved Backups redeploy; because the
-      # volume is external it must exist before that redeploy — the
-      # ordering gate is resolved by the live swap. Read-only: brick.db
+      # santa/places pattern). Because the volume is external it existed
+      # before the redeploy — the ordering gate was resolved by the live
+      # swap. Read-only: brick.db
       # (SQLite WAL) + uploads/; zerobyte never writes it, restic just
       # snapshots the app-consistent artifacts.
       - brick-tracker_brick-tracker-data:/brick-data:ro
