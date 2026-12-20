@@ -25,11 +25,19 @@ services:
       - caddy_public
     depends_on:
       - caddy
-    command: tunnel --config /etc/cloudflared/config.yml run --token ${CLOUDFLARE_TUNNEL_TOKEN}
-    env_file:
-      - .env
+    # No --token: while --token is set, cloudflared is remotely managed via
+    # the Cloudflare Zero Trust dashboard and /etc/cloudflared/config.yml is
+    # IGNORED (the repo file was stale drift). Local mode makes this git file
+    # the runtime ingress config; see TUNNEL.md for the migration runbook.
+    command: tunnel --config /etc/cloudflared/config.yml run
     volumes:
       - ./cloudflared:/etc/cloudflared
+      # Tunnel credentials live OUTSIDE the synced tree (CLOUDFLARED_STATE,
+      # default /home/yann/Documents/selfhosted-deployments-state/ReverseProxy)
+      # so an Arcane gitops sync can never wipe them — same pattern as the
+      # OpenBao state dir. config.yml points at this exact path. The token is
+      # no longer consumed by compose at all.
+      - ${CLOUDFLARED_STATE:-/home/yann/Documents/selfhosted-deployments-state/ReverseProxy}/7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e.json:/etc/cloudflared/7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e.json:ro
 
   pocket-id:
     # Pinned 2026-12-13: floating v2 silently rolled us back from v3.0.0 on

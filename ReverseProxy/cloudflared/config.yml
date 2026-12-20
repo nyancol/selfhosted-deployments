@@ -1,3 +1,12 @@
+# Cloudflare tunnel — LOCALLY-MANAGED ingress (this git file = runtime truth).
+# Applied by the standard Arcane gitops sync + ReverseProxy project redeploy;
+# once the tunnel runs without --token (see TUNNEL.md), the Cloudflare
+# dashboard ingress is no longer read and this file is the source of truth.
+#
+# FINALIZATION TODO before merge: this list must be finalized against the
+# live dashboard ingress (the owner sends the live list). It becomes runtime
+# truth at the switch, so it must match reality exactly by then — including
+# the existing entries below, which are untouched until that list arrives.
 tunnel: 7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e
 credentials-file: /etc/cloudflared/7ed7f3d1-2aa3-43ee-81d1-99ebcb71716e.json
 
@@ -18,4 +27,16 @@ ingress:
     service: http://caddy:8087
   - hostname: brique.patates.club
     service: http://caddy:8088
+  - hostname: brique.patates.club
+    service: http://caddy:8090
+  - hostname: brique-staging.patates.club
+    service: http://caddy:8089
+  - hostname: places.patates.club
+    service: http://caddy:8093
+  - hostname: places-staging.patates.club
+    service: http://caddy:8092
+  - hostname: santa.patates.club
+    service: http://caddy:8095
+  - hostname: santa-staging.patates.club
+    service: http://caddy:8094
   - service: http_status:404
