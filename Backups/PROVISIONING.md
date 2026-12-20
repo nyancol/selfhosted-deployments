@@ -53,9 +53,10 @@ Production approval is still LGTM-only: the merged state has NOT been applied
 to the running zerobyte — no santa repository, volume, backup job, schedule
 or webhook exists there yet, and no snapshot or rehearsal has run. Apply
 happens only via the explicit owner step below. Still true after the
-2026-12-20 ReverseProxy (Caddy-block) redeploy: `redeployPolicy` remains
-`never` and the running zerobyte still has no santa mount and no `WEBHOOK_*`
-env (evidence in the snapshot section below).
+2026-12-20 ReverseProxy (Caddy-block) redeploy and the later Santa token
+staging + approved redeploys: the Backups `redeployPolicy` remains `never`
+and the running zerobyte still has no santa mount and no `WEBHOOK_*` env
+(evidence in the snapshot section below).
 
 ### Live-policy status: merged state file-syncs automatically; apply requires a manual redeploy
 
@@ -126,22 +127,37 @@ Notes:
 - The preprod stack's volume
   (`secret-santa-preprod_secret-santa-preprod-data`) is not backed up either.
 
-### App-consistent snapshot — endpoint merged and deployed (fails closed: token unset), public block live, secret staging + job pending
+### App-consistent snapshot — tokens staged, endpoint enabled and verified (snapshot ok), public block holds, zerobyte apply + job still pending
 
 The santa operator has fixed the webhook integration contract; the endpoint
 shipped in secret-santa app PR #66 (head
 `48133aeb4d11c2e52d7253e97a786f638be5ec54`), which was **merged at
 2026-12-20T10:44:21Z** as `56e0d82ec87a323de28d1c50ccffa9b0c3de057b`.
-Arcane then **automatically redeployed the Secret Santa app at
-10:44:59Z** — before the owner chose files-only for that project — creating
-the current app container, so the endpoint code is live. The coordinator
-then set the Secret Santa project `redeployPolicy=never`; Arcane normalized
-`redeployAfterSync=false` while `pullImageAfterSync` remains true, so future
-app merges only sync files. **The endpoint is not enabled**:
-`SNAPSHOT_HOOK_TOKEN` is unset, so the internal hook and the public hook
-both answer `404` (the app fails closed; the app root and `/api/health`
-return `200`). Still not existing anywhere: no hook secret staged, no
-webhook in zerobyte, no backup job, schedule, snapshot or rehearsal.
+Arcane automatically redeployed the app at 10:44:59Z (before the owner
+chose files-only), and the **owner-approved follow-up Santa redeploy has
+since completed**, so the endpoint is live. Secret Santa project policy is
+now `redeployPolicy=never`, `redeployAfterSync=false`,
+`pullImageAfterSync=false`.
+
+**The hook secrets are staged and the endpoint is enabled and verified.**
+Separate prod and preprod values are staged as OpenBao KV **version 1**
+(`secret/santa/prod/backup` and `secret/santa/preprod/backup`, field
+`hook_secret`), expiring **2027-01-19T10:48:25Z**; the approved redeploy
+delivered `SNAPSHOT_HOOK_TOKEN` to the app. Direct internal tests
+(2026-12-20): no auth → `401`; wrong token → `403`; the staged token →
+**`200` with `status ok` and `integrity ok`** — the snapshot ran in
+**25 ms**, producing a **450560-byte** `/data/app-backup.db` with
+`integrity_check` ok and **zero leftover temp files**. An authenticated
+public request with the real bearer token still returns **404 with a
+zero-byte body** — the Caddy block holds even for fully authenticated
+callers.
+
+**Nothing on the zerobyte side has been approved or performed**: no apply
+of the merged santa provisioning entries (the Backups project was not part
+of the token staging or the Santa redeploys — `redeployPolicy` remains
+`never`, and the running zerobyte still has no santa mount and no
+`WEBHOOK_*` env), no webhook, no backup job, no schedule, no restore
+rehearsal, and no monitoring.
 
 The owner chose to block the hook's public path at Caddy first, and that
 block is now **merged and live**: ReverseProxy PR #12 in this repository
@@ -175,12 +191,13 @@ Recreation and live-verification evidence (2026-12-20):
   return `502` because `santa-staging` is absent — the standing preview-slot
   condition — while the exact hook path is still blocked before proxying.
 - Direct from the running zerobyte (the approved origin, bypassing Caddy):
-  `http://santa:3000/` returns `200`; the hook
+  `http://santa:3000/` returns `200`. The hook
   `http://santa:3000/api/v1/backup/snapshot` returned `401` while app PR
-  #66 was unmerged, and since its merge + redeploy (above) it returns `404`
-  with `SNAPSHOT_HOOK_TOKEN` unset — the endpoint fails closed rather than
-  snapshotting unauthenticated. Staging DNS (`santa-staging`)
-  is absent — the same existing preview-slot condition, not a block failure.
+  #66 was unmerged and `404` while `SNAPSHOT_HOOK_TOKEN` was unset (fails
+  closed); after the tokens were staged and the approved Santa redeploy
+  delivered them, it answers as described above (`401` no auth / `403`
+  wrong token / `200` staged token). Staging DNS (`santa-staging`) is
+  absent — the same existing preview-slot condition, not a block failure.
 - The Backups project was not touched by the ReverseProxy redeploy:
   `redeployPolicy` remains `never` and the running zerobyte still has no
   santa mount and no `WEBHOOK_*` env — the merged santa entries remain
@@ -200,30 +217,31 @@ carries:
   shared-network or `extra_hosts` change is needed. The public Caddy
   fallback `https://santa.patates.club/...` is NOT proposed.
 - 60 s is the upstream default and the operator's minimum (the snapshot is
-  expected to take seconds). The final timeout must be **measured after
-  deployment and adjusted before relying on it** — no measurement has
-  happened yet.
+  expected to take seconds). A first internal measurement exists
+  (2026-12-20: the verified hook run completed in 25 ms); the end-to-end
+  duration inside a real zerobyte job still needs measuring on the job's
+  first run and adjusting before relying on the 60 s value.
 
 Apply-time steps (per-job, UI/API — jobs and webhooks are not
-file-provisionable in v0.46.0). The endpoint is deployed but fails closed
-until the token is staged, so the order matters — stage the secret before
-saving any job with the header:
+file-provisionable in v0.46.0). The secrets are staged and the endpoint is
+verified (above); what remains is the zerobyte apply and the job creation
+— neither has been approved or performed:
 
 1. Pre-backup webhook URL: `POST http://santa:3000/api/v1/backup/snapshot`.
    No post-backup webhook — the operator specified none; do not invent one.
 2. Authorization header: `Authorization: Bearer <SNAPSHOT_HOOK_TOKEN>`.
-   The app endpoint fails closed while the token is unset/empty — currently
-   answering `404` (verified 2026-12-20 on both the internal path and the
-   Caddy-blocked public path) — so a missing or mis-staged secret fails the
-   backup loudly instead of snapshotting unauthenticated.
-3. Secret staging (owner/operator, before the job is saved with the
-   header): the value is scoped in OpenBao at `secret/santa/prod/backup`
-   field `hook_secret` (preprod twin `secret/santa/preprod/backup`); the
-   prod-entrypoint overlay delivers it to the app as `SNAPSHOT_HOOK_TOKEN`.
-   Zerobyte stores webhook header values as plaintext in its DB and webhooks
-   are not file-provisioned, so the same value must be injected into the job
-   header through the approved UI/API secret-handling flow — never into git,
-   compose, provisioning.json or logs. The value stays out of this repo.
+   Auth behavior verified 2026-12-20: no auth `401`, wrong token `403`,
+   staged token `200` — so a missing or mis-staged secret fails the backup
+   loudly instead of snapshotting unauthenticated.
+3. Secret staging — **done (2026-12-20)**: separate prod/preprod values
+   staged as OpenBao KV version 1 at `secret/santa/prod/backup` /
+   `secret/santa/preprod/backup`, field `hook_secret`, expiry
+   2027-01-19T10:48:25Z; the approved Santa redeploy delivered
+   `SNAPSHOT_HOOK_TOKEN` to the app. Zerobyte stores webhook header values
+   as plaintext in its DB and webhooks are not file-provisioned, so the
+   same value must be injected into the job header through the approved
+   UI/API secret-handling flow — never into git, compose,
+   provisioning.json or logs. The value stays out of this repo.
 
 Snapshot semantics (for verification after apply): the endpoint runs an
 online better-sqlite3 `db.backup()` to a temp file in `/data`, fsync +
@@ -232,11 +250,13 @@ failure or non-ok integrity returns non-2xx, which fails the pre-backup
 hook and stops the backup before restic runs.
 
 **Warning — no prod santa backup until the webhook is configured and
-verified.** Backing up the live SQLite file directly is NOT
+verified end-to-end.** Backing up the live SQLite file directly is NOT
 application-consistent: a plain file copy of `app.db` can miss transactions
-that are only in the WAL and can capture a torn state. Until the
-pre-backup snapshot webhook is live and verified end-to-end, no santa
-backup job may run against prod.
+that are only in the WAL and can capture a torn state. The endpoint itself
+is now staged and verified (above), but no zerobyte apply, webhook, backup
+job, schedule, restore rehearsal or monitoring has been approved or
+performed — until the pre-backup snapshot webhook is live and verified
+end-to-end, no santa backup job may run against prod.
 
 **Future job selection (UI/API, when the job is created)** — paths relative
 to the volume (zerobyte mounts it at `/santa-data`):
