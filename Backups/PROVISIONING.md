@@ -734,10 +734,10 @@ webhook triggers the app's snapshot endpoint; any failure stops the
 backup before restic runs). Desired state for schedule id 5
 `places-backup-to-pi` — **not applied, no live zerobyte change made**:
 
-- **Cadence — TBD-owner:** keep the existing `15 03 * * *` Europe/Paris
-  or align to the santa job's `40 03 * * *` slot (openbao runs 03:10,
-  santa 03:40). Owner decision pending; recorded as TBD-owner, not
-  assumed either way.
+- **Cadence — confirmed (owner, item 65):** the schedule **keeps** the
+  existing `15 03 * * *` Europe/Paris (03:15) — no move to the santa
+  job's `40 03 * * *` slot (openbao runs 03:10, santa 03:40; the owner
+  answered the keep-vs-align question with "keep").
 - **Retention:** `keepLast 10` (unchanged).
 - **Include:** ONLY the staging snapshot artifact `/app-snapshot.db`
   (relative to `/places-data`) — the webhook's atomic snapshot artifact,
@@ -775,12 +775,14 @@ backup before restic runs). Desired state for schedule id 5
 
 How the update happens: **jobs/schedules are UI/API-managed in zerobyte
 v0.46.0** (not provisioning-file-supported), so this is deliberately NOT
-a `provisioning.json` change. The channel is a pending owner decision:
-either a **fresh short-lived zerobyte admin key staged in OpenBao** (santa
-pattern) or direct **owner UI editing** — do not assume either. The
-temporary zerobyte admin key used for the santa and OpenBao rollouts was
-**revoked 2026-12-20** and is NOT available for this (its santa-section
-record below is updated to match).
+a `provisioning.json` change. The channel is **decided (owner, item
+65)**: a **fresh short-lived zerobyte API key** — the owner stages it in
+OpenBao, the coordinator updates the job via the zerobyte API and
+verifies by read-back, and the owner revokes the key afterwards (the
+santa/brick one-key pattern). The temporary zerobyte admin key used for
+the santa and OpenBao rollouts was **revoked 2026-12-20** and is NOT
+available for this — a fresh one is required (its santa-section record
+below is updated to match).
 
 The webhook origin env is already prepared as desired state in
 `compose.yaml`: `WEBHOOK_ALLOWED_ORIGINS` gains `http://places:5173` —
@@ -811,11 +813,15 @@ merge — before the app endpoint activates.
 5. **Backups manual redeploy** (owner-approved): lands
    `http://places:5173` in the running `WEBHOOK_ALLOWED_ORIGINS` — the
    merge itself only file-syncs.
-6. **Owner decision — update channel:** fresh short-lived zerobyte admin
-   key staged in OpenBao, or owner UI editing (the santa-rollout admin
-   key was revoked 2026-12-20; do not assume either).
-7. **Owner decision — schedule time TBD-owner:** keep `15 03 * * *`
-   (03:15) or align to `40 03 * * *` (03:40, the santa slot).
+6. **Update channel — DECIDED (owner, item 65):** a fresh short-lived
+   zerobyte API key — the owner stages it in OpenBao, the coordinator
+   updates the job via the zerobyte API and verifies by read-back, the
+   owner revokes it afterwards (santa/brick one-key pattern). The
+   santa-rollout admin key was revoked 2026-12-20 and is not available,
+   so the fresh key is required.
+7. **Schedule time — DECIDED (owner, item 65):** the job **keeps**
+   `15 03 * * *` Europe/Paris (03:15), `keepLast 10` unchanged — no
+   03:40 realignment.
 8. **Staging-path confirmation** from the app-side endpoint: the include
    path follows what the endpoint actually writes (expected shape
    `/app-snapshot.db`; adjust to the app worker's reported path).
