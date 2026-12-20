@@ -19,7 +19,8 @@ services:
       # explicit manual redeploy recreated zerobyte (container
       # 8b99dac966eb…) at 10:55:10Z with the santa entries, and the same-day
       # OpenBao apply followed; brick applies only via a future explicit
-      # owner manual redeploy, after the brick data migration).
+      # owner manual redeploy — the brick data itself is already on the
+      # external volume: Brick-Master-Tracker PR #22, live 2026-12-20).
       # MERGE NOTE: redeployPolicy=never (owner, 2026-12-20T00:42Z) still
       # means merges only file-sync (autoSync=true, syncInterval=5); any
       # future provisioning change applies only via an explicit owner manual
@@ -73,15 +74,18 @@ services:
       # restic just snapshots the files). No playlist host directory is
       # mounted: the owner explicitly accepted no playlist backup.
       - secret-santa_secret-santa-data:/santa-data:ro
-      # Brick Tracker app data (DESIRED STATE, not applied: the volume does
-      # not exist yet — the app still binds ./brick-tracker-data; it is
-      # created and populated by the brick-tracker/MIGRATION.md runbook,
-      # and THIS mount only reaches the running zerobyte at a later
-      # owner-approved Backups redeploy. Because the volume is external,
-      # a Backups redeploy BEFORE the migration would fail to start
-      # zerobyte — the ordering gate is part of the runbook). Read-only:
-      # brick.db (SQLite WAL) + uploads/; zerobyte never writes it, restic
-      # just snapshots the app-consistent artifacts.
+      # Brick Tracker app data (DESIRED STATE in the Backups stack, not
+      # applied: the external volume now EXISTS and holds prod data — the
+      # canonical swap merged in Brick-Master-Tracker PR #22 (c89178b4,
+      # https://github.com/nyancol/Brick-Master-Tracker/pull/22) and the
+      # brick Arcane project runs it live (owner-approved redeploys
+      # 2026-12-20 18:26/18:33 CET; each app repo owns its compose, the
+      # santa/places pattern). THIS mount still reaches the running
+      # zerobyte only at the owner-approved Backups redeploy; because the
+      # volume is external it must exist before that redeploy — the
+      # ordering gate is resolved by the live swap. Read-only: brick.db
+      # (SQLite WAL) + uploads/; zerobyte never writes it, restic just
+      # snapshots the app-consistent artifacts.
       - brick-tracker_brick-tracker-data:/brick-data:ro
       # OpenBao snapshot staging dir — the host backups PARENT dir, mounted
       # READ-ONLY (implementation PR only; applies with an explicit owner

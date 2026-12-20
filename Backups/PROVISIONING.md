@@ -515,43 +515,56 @@ Notes:
 - The volume config intentionally omits `readOnly` (v0.46.0's directory
   schema rejects `readOnly: true`); read-only enforcement is the compose
   `:ro` mount alone — same as santa.
-- **Ordering gate:** the external volume does not exist yet (the app still
-  bind-mounts `./brick-tracker-data`; the volume is created and populated by
-  the one-time migration in [brick-tracker/MIGRATION.md](../brick-tracker/MIGRATION.md)).
-  A Backups redeploy that lands this mount **before** the migration would
-  fail zerobyte startup (external volume not found). The Backups manual
-  redeploy comes only after the migration completes.
+- **Ordering gate — resolved 2026-12-20:** the external volume
+  `brick-tracker_brick-tracker-data` now **exists and holds prod data** —
+  the canonical bind→volume swap merged in Brick-Master-Tracker PR #22
+  (`c89178b4`,
+  https://github.com/nyancol/Brick-Master-Tracker/pull/22) and the brick
+  Arcane project runs it live (owner-approved redeploys 18:26/18:33 CET).
+  The Backups redeploy that lands the `/brick-data:ro` mount can therefore
+  proceed without the external-volume-not-found startup failure that the
+  ordering gate guarded against.
 - The brick preprod volume (`brick-preprod_brick-tracker-preprod-data`) and
   the dev checkout data stay **not backed up** — disposable by design, never
   a restore source or target for prod.
 
-### Data placement + one-time migration (documented, not executed)
+### Data placement — prod moved to the external named volume (DONE 2026-12-20)
 
-Prod brick data is a **bind mount** under the Arcane brick-tracker project
-directory (`…/selfhosted-deployments/brick-tracker/brick-tracker-data` →
-`/app/data`; SQLite `brick.db` in WAL mode + `uploads/`) — a repo-side clean
-of the project directory could destroy prod data (the brick manifest's
-backup-gap note). Owner decision: move it to the external named volume
+Prod brick data **no longer lives on a bind mount**: the owner decision
+(item 59) moved it to the external named volume
 `brick-tracker_brick-tracker-data` (santa pattern), still mounted at
-`/app/data`. The full runbook — stop brick, copy the complete bind-dir
-contents (`brick.db`, `brick.db-wal`, `brick.db-shm`, `uploads/`),
-integrity-check the copy, switch the compose, manual redeploy, verify
-`/api/healthz` + data, quarantine the old bind dir — is
-[brick-tracker/MIGRATION.md](../brick-tracker/MIGRATION.md) and runs **only
-with explicit owner approval**.
+`/app/data` covering `brick.db` (SQLite WAL), its WAL/SHM sidecars and
+`uploads/`. The canonical swap is **Brick-Master-Tracker PR #22** —
+"chore(compose): mount prod data on external named volume
+`brick-tracker_brick-tracker-data`", merged 2026-12-20 as
+`c89178b4` (https://github.com/nyancol/Brick-Master-Tracker/pull/22) — and
+the brick Arcane project runs it live (owner-approved redeploys
+2026-12-20 18:26/18:33 CET). The owner ruled brick follows the
+santa/places pattern: **each app repo owns its compose**, so the swap lives
+in Brick-Master-Tracker and the mirror copy this repo briefly recorded
+(the former `brick-tracker/compose.yaml`) was removed once PR #22 merged.
 
-**Merge-time owner question (flagged, blocks the compose half):** the
-brick-tracker Arcane project auto-redeploys (`redeployPolicy=always`,
-`redeploy_after_sync=true`, `pull_image_after_sync=true`, autoSync every
-5 minutes — manifest evidence 2026-12-20). If the volume change reaches that
-sync while the policy holds, Arcane auto-redeploys brick onto the new, empty
-volume — an unapproved prod cutover. Before the compose change merges where
-the sync sees it, the project must be set to `redeployPolicy=never`
-(files-only), with the migration plus the manual redeploy owner-approved
-afterwards. Related flag: the live sync deploys `compose.yaml` from
-nyancol/Brick-Master-Tracker@main, while this repo records the changed
-compose as `brick-tracker/compose.yaml` — where the canonical compose lives
-is the owner's call (see the PR body).
+The **migration runbook of record** (stop, copy the complete bind-dir
+contents — `brick.db`, `brick.db-wal`, `brick.db-shm`, `uploads/` —
+integrity-check the copy, switch the compose, manual redeploy, verify
+`/api/healthz` + data, quarantine the old bind dir) is the **ops-data skill
+in the application repository**:
+[nyancol/Brick-Master-Tracker `.agents/skills/ops-data/SKILL.md`](https://github.com/nyancol/Brick-Master-Tracker/blob/main/.agents/skills/ops-data/SKILL.md),
+maintained by the BrickTracker operator with the migration fold from
+Brick PR #22; it runs only with explicit owner approval.
+
+### Canonical compose home — resolved (owner ruling)
+
+The merge-time owner question recorded when the brick entries landed here
+(PR #21) is resolved: the live brick-tracker Arcane sync deploys
+`compose.yaml` from **nyancol/Brick-Master-Tracker@main**, the owner ruled
+each app repo owns its compose (santa/places pattern), and Brick
+PR #22 (`c89178b4`) is the canonical volume swap — merged and live (brick
+Arcane redeploys 2026-12-20 18:26/18:33 CET). The former
+`brick-tracker/compose.yaml` mirror in this repo is removed; the
+auto-redeploy risk flagged then (redeployPolicy=always would have applied
+the swap onto an empty volume) did not turn into an unapproved cutover —
+the swap went live through owner-approved redeploys.
 
 ### Consistency method — decided: app-consistent snapshot (endpoint ships separately)
 
@@ -607,13 +620,16 @@ repositories and volumes only):
   temporary zerobyte admin key used for the santa and OpenBao rollouts is
   pending owner revocation and **is not available** for this.
 
-### Pending owner gates (in order)
+### Owner gates (in order)
 
-1. **PR merge** (this one — desired state only; merge file-syncs the
-   Backups project files, applies nothing).
-2. **Brick policy change + data migration:** brick-tracker Arcane project
-   to `redeployPolicy=never`, then the MIGRATION.md runbook (stop, copy,
-   switch, manual redeploy, verify) — owner-approved.
+1. **PR merge — DONE 2026-12-20:** PR #21 merged as `6a96ccf`; the
+   desired state is on main (the merge only file-synced the Backups project
+   files, nothing applied).
+2. **Brick policy change + data migration — DONE 2026-12-20:** the
+   canonical bind→volume swap merged as Brick-Master-Tracker PR #22
+   (`c89178b4`) and the brick Arcane project runs it live (owner-approved
+   redeploys 18:26/18:33 CET); the runbook of record is the
+   Brick-Master-Tracker ops-data skill (`.agents/skills/ops-data/SKILL.md`).
 3. **Backups manual redeploy:** explicit owner-approved Arcane gitops sync +
    zerobyte redeploy/recreate — mounts `/brick-data:ro`, adds the brick
    origin to `WEBHOOK_ALLOWED_ORIGINS`, provisions repository `brick-in-pi`
