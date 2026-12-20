@@ -29,9 +29,65 @@ services:
       start_period: 10s
     command: server
 
+  # Snapshot runner sidecar (BACKUP-DESIGN.md §3.2; implementation PR only —
+  # nothing applied until the owner's apply approval, including the deferred
+  # escrow-location gate). Image is referenced by the exact digest of the
+  # locally built image — see snapshot-runner/BUILD.md for the build/verify
+  # procedure; never a mutable tag. Publishes no ports; internal-only.
+  snapshot-runner:
+    image: openbao-snapshot-runner@sha256:418db9cefcf4e499c461a299d8ea5a70f7b3776fa74f4b96f8b67b112061a771
+    container_name: openbao-snapshot
+    restart: unless-stopped
+    depends_on:
+      - open_bao
+    env_file:
+      # Created at rollout, 0600, gitignored: openbao-backup AppRole pair +
+      # OPENBAO_SNAPSHOT_WEBHOOK_SECRET (names only: OpenBao/.env.sample).
+      - .env
+    environment:
+      BAO_ADDR: http://openbao:8200
+      # Staging dir = the host backups dir (parent of auto/), outside every
+      # synced tree; auto/ is created by the runner if missing.
+      SNAPSHOTS_DIR: /snapshots
+      LISTEN_PORT: "8080"
+      KEEP_LOCAL: "3"
+      # Metadata-names-only vault inventory for the manifest (§3.3a,
+      # owner-approved): KV names/version counts to depth 2 + AppRole role
+      # names. No values.
+      OPENBAO_METADATA_INVENTORY: enabled
+      # REQUIRED at compose interpolation: the exact Arcane lastSyncCommit of
+      # the OpenBao sync, set by the owner after the sync confirms that commit
+      # and BEFORE the manual redeploy, at every config/kit rollout. An unset
+      # or empty value fails `docker compose config` loudly, and the runner
+      # additionally refuses to snapshot (5xx) without it — an unmappable
+      # snapshot is worse than no snapshot (§3.3a).
+      OPENBAO_SOURCE_COMMIT: ${OPENBAO_SOURCE_COMMIT:?OPENBAO_SOURCE_COMMIT must be set to the exact Arcane lastSyncCommit (owner duty at every rollout)}
+    volumes:
+      # Runner script, versioned in git, mounted read-only.
+      - ./snapshot-runner/runner.py:/runner/runner.py:ro
+      # Host backups dir (already exists, 0700): the runner alone writes auto/.
+      - /home/yann/Documents/selfhosted-deployments-state/OpenBao/backups:/snapshots
+    # Stdlib-Python localhost check of the documented /health contract —
+    # no wget/curl dependency in the image; urlopen raising on a non-200 or
+    # connection failure marks the container unhealthy.
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,urllib.request; r = urllib.request.urlopen('http://127.0.0.1:%s/health' % os.environ.get('LISTEN_PORT', '8080'), timeout=3); sys.exit(0 if r.status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - default                   # openbao_default — reaches openbao:8200
+      - caddy_public              # reached BY zerobyte (pre-backup webhook)
+
 # Reuse the existing openbao_default network (shared with the GitHub runners
 # and the prod app containers) instead of letting compose recreate it.
 networks:
   default:
     name: openbao_default
+    external: true
+  # External network shared with zerobyte (which sits on it): the runner is
+  # reachable only as http://openbao-snapshot:8080 inside the LAN, never
+  # published or Caddy-proxied.
+  caddy_public:
     external: true

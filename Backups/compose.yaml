@@ -37,7 +37,7 @@ services:
       # 60s is the upstream default and the santa operator's minimum; the
       # verified hook run took 25ms and the first job run succeeded within
       # the timeout.
-      - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000
+      - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000,http://openbao-snapshot:8080
       - WEBHOOK_TIMEOUT=60
     networks:
       - caddy_public
@@ -63,6 +63,15 @@ services:
       # restic just snapshots the files). No playlist host directory is
       # mounted: the owner explicitly accepted no playlist backup.
       - secret-santa_secret-santa-data:/santa-data:ro
+      # OpenBao snapshot staging dir — the host backups PARENT dir, mounted
+      # READ-ONLY (implementation PR only; applies with an explicit owner
+      # redeploy). zerobyte/restic read the runner-generated
+      # /openbao-snapshots/auto/*.snap + *.manifest.json files; the runner
+      # alone (openbao-snapshot container) ever writes, and only inside auto/.
+      # The preserved pre-cutover artifacts (openbao-pre-arcane-*.snap,
+      # compose-pre-arcane.yaml) live in this parent dir — never included by
+      # the job filter, never touched by the runner's prune.
+      - /home/yann/Documents/selfhosted-deployments-state/OpenBao/backups:/openbao-snapshots:ro
 
 networks:
   caddy_public:

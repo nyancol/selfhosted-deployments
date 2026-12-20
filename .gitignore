@@ -14,3 +14,6 @@ ReverseProxy/cloudflared/*.json
 
 # Local restic repository passwords — never commit.
 .restic_pass
+
+# Python bytecode from the snapshot-runner test runs.
+__pycache__/
