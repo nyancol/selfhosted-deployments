@@ -59,7 +59,11 @@ container as
 Pi REST server answers `santa/config=200` and `places/config=200`. The
 backup job, a first manual snapshot and a scratch restore rehearsal
 followed the same day — evidence in the snapshot section below. Still
-explicitly open: backup coverage of the OpenBao platform itself,
+explicitly open: backup coverage of the OpenBao platform itself
+(designed 2026-12-20 — see
+[OpenBao/BACKUP-DESIGN.md](../OpenBao/BACKUP-DESIGN.md) +
+[OpenBao/RESTORE-RUNBOOK.md](../OpenBao/RESTORE-RUNBOOK.md); design only,
+not yet applied),
 revocation of the temporary zerobyte API key (see the apply record
 below), and the owner-deferred Santa 26-hour freshness probe (see the
 monitoring note below).
@@ -212,7 +216,10 @@ Job outcome alerts are therefore current for **warning/failure**; start
 and success stay silent by configuration.
 
 **Still explicitly open:** backup coverage of the OpenBao platform
-itself, revocation of the temporary zerobyte API key (see the apply record
+itself — now designed: see
+[OpenBao/BACKUP-DESIGN.md](../OpenBao/BACKUP-DESIGN.md) +
+[OpenBao/RESTORE-RUNBOOK.md](../OpenBao/RESTORE-RUNBOOK.md)
+(design only, nothing applied), revocation of the temporary zerobyte API key (see the apply record
 below), and the owner-deferred Santa 26-hour freshness probe. No token
 values are recorded anywhere in this repo.
 
