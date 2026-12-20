@@ -59,9 +59,10 @@ container as
 Pi REST server answers `santa/config=200` and `places/config=200`. The
 backup job, a first manual snapshot and a scratch restore rehearsal
 followed the same day — evidence in the snapshot section below. Still
-explicitly open: notification repair/assignment for the job (monitoring),
-backup coverage of the OpenBao platform itself, and revocation of the
-temporary zerobyte API key (see the apply record below).
+explicitly open: backup coverage of the OpenBao platform itself,
+revocation of the temporary zerobyte API key (see the apply record
+below), and the owner-deferred Santa 26-hour freshness probe (see the
+monitoring note below).
 
 ### Live-policy status: merged state file-syncs automatically; apply requires a manual redeploy
 
@@ -145,7 +146,7 @@ Notes:
 - The preprod stack's volume
   (`secret-santa-preprod_secret-santa-preprod-data`) is not backed up either.
 
-### App-consistent snapshot — applied end-to-end: job live, first snapshot + scratch restore rehearsal passed, public block holds; monitoring + OpenBao coverage open
+### App-consistent snapshot — applied end-to-end: job live with warning/failure alerts, first snapshot + scratch restore rehearsal passed, public block holds; OpenBao coverage + freshness probe open
 
 The santa operator has fixed the webhook integration contract; the endpoint
 shipped in secret-santa app PR #66 (head
@@ -194,18 +195,26 @@ health returned HTTP 200 with db ok; spot counts showed 14 users and
 afterwards; prod (container `e804417d`, DB size/mtime) was unchanged
 throughout.
 
-**Monitoring inventory (read-only, 2026-12-20 — nothing changed):**
-notification destination id `1` (`discord`) is **enabled** but
-`status=error` from a 2026-12-18 Docker DNS failure; santa job `8WfAP7pV`
-currently has **no notification assignments**. A fresh read-only
-`nslookup` from the zerobyte container now resolves `discord.com`. No test
-notification was sent and no notification change is approved — the owner
-wants to keep Discord; repair/re-assignment and any freshness probe still
-require explicit approval.
+**Monitoring — decided and verified (2026-12-20):** the owner approved one
+Discord test plus warning/failure assignment for the santa backup job, and
+**deferred the separate Santa 26-hour freshness probe** (not designed, not
+implemented — it remains an owner-decision item, not a task to build).
+History: destination id `1` (`discord`) had been `status=error` from a
+2026-12-18 Docker DNS failure and job `8WfAP7pV` had no notification
+assignments; a read-only `nslookup` from the zerobyte container had since
+resolved `discord.com`. Acting on the approval: the existing destination
+id 1 test notification was sent at **2026-12-20T11:24:31Z** and returned
+**HTTP 200**, with read-back showing `status=healthy` and
+`lastError=null`; the assignment `PUT` returned **200** and a `GET`
+verified **scheduleId 7 / destinationId 1** with `notifyOnStart=false`,
+`notifyOnSuccess=false`, `notifyOnWarning=true`, `notifyOnFailure=true`.
+Job outcome alerts are therefore current for **warning/failure**; start
+and success stay silent by configuration.
 
-**Still explicitly open:** notification repair + assignment for the job,
-and backup coverage of the OpenBao platform itself. No token values are
-recorded anywhere in this repo.
+**Still explicitly open:** backup coverage of the OpenBao platform
+itself, revocation of the temporary zerobyte API key (see the apply record
+below), and the owner-deferred Santa 26-hour freshness probe. No token
+values are recorded anywhere in this repo.
 
 The owner chose to block the hook's public path at Caddy first, and that
 block is now **merged and live**: ReverseProxy PR #12 in this repository
