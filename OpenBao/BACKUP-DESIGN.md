@@ -52,9 +52,9 @@ The implementation PR (branch `nyancol/openbao-backup-impl`, fresh from
 5. **Job creation is a future owner-approved step.** The zerobyte job,
    webhook header and Discord routing are documented as future settings
    (§3.8) — none are created by this PR.
-6. **Restic integrity-check job deferred** while JobScheduler is stopped
-   (§1.5/§5); **quarterly scratch rehearsal** deferred to owner scheduling
-   (runbook §6).
+6. **Restic integrity-check job — deferred (approved deferral)** while
+   JobScheduler is stopped (§1.5/§5); **quarterly scratch rehearsal
+   approved** — owner-scheduled and not yet run (runbook §6).
 
 Standing invariants unchanged by the implementation: official raft snapshot
 mechanism only (never copies of live raft data files), internal-only webhook
@@ -462,8 +462,9 @@ backup like the `.snap` itself.
   KV metadata tree (top level + two levels, names and version counts —
   `secret/metadata/*` metadata carries no values) and the AppRole role-name
   list (`LIST auth/approle/role`) — both captured by the runner right after
-  the snapshot, using the same short-lived token, if and only if the owner
-  approves the opt-in grant in §3.4 (decision 11). Without the grant, the
+  the snapshot, using the same short-lived token, under the owner-approved
+  metadata-names-only grant in §3.4 (decision 11, approved 2026-12-20).
+  Without the grant, or when `OPENBAO_METADATA_INVENTORY` is disabled, the
   runner records `"inventory": "not-granted"` and the restore falls back to
   the kit state at `source_git_commit` plus the owner's App Factory
   operation reports (RESTORE-RUNBOOK.md §2).
@@ -479,10 +480,10 @@ Include filters (§3.8) cover both file kinds; the prune rule removes
 snapshot. Manual owner-run snapshots (runbook §3) write the same manifest
 shape, with the inventory fields filled by the owner's read-only capture.
 
-### 3.4 Auth: `openbao-backup` AppRole (proposed kit)
+### 3.4 Auth: `openbao-backup` AppRole (approved kit, implemented in the PR)
 
-Proposed kit location `OpenBao/openbao/backup/` (platform-level, mirroring the
-app-kit shape; owner may prefer a different location).
+Kit location `OpenBao/openbao/backup/` (platform-level, mirroring the
+app-kit shape; implemented there in this PR).
 
 **Least privilege first:** the kit ships a **read-only** snapshot policy.
 `sudo` is added only if the rollout capability test (§4 step 3) proves the
@@ -557,7 +558,8 @@ path "auth/approle/role" {
 
 ### 3.6 Credential protection and backup encryption
 
-What lives where (verified locations; "escrow" is an owner decision, §6):
+What lives where (verified locations; escrow method selected — offline
+encrypted copy, non-secret LOCATION deferred, §6):
 
 | Material | Location today | Rules |
 | --- | --- | --- |
@@ -565,7 +567,7 @@ What lives where (verified locations; "escrow" is an owner decision, §6):
 | Restic repo password (organization-level) | zerobyte DB + `RESTIC_PASSWORD_FILE`/`.restic_pass` in the deployment dirs | Must **never** be stored in OpenBao (circular dependency). Escrowed separately from the backups themselves. **Exact file findings, values never read (current as of 2026-12-20, protection item fully resolved):** the git-checkout copy was **removed by the owner** (git status clean), both remaining live files are **verified mode 0600** (`~/Documents/selfhosted-deployments/Backup/.restic_pass`, referenced by `Backup/.env` `RESTIC_PASSWORD_FILE`; `~/Documents/selfhosted-deployments/JobScheduler/.restic_pass`, mounted by `JobScheduler/compose.yaml`), and the **`.gitignore` rule covering local restic repository passwords is merged** on `main`. Nothing left to do here (§6 decision 10). |
 | zerobyte webhook secret / Discord webhook URL | zerobyte DB (plaintext webhook headers, encrypted notification fields) / OpenBao deployment `.env` for the freshness URL | Never in git or logs. The freshness webhook URL deliberately lives **outside OpenBao** so the staleness alerter still works when OpenBao is down or lost — an alerting path must not depend on the system it watches. |
 | `openbao-backup` AppRole pair | OpenBao deployment `.env` (0600) after rollout | 30-day TTL, overlap-safe rotation; snapshot-only policy. |
-| Freshness probe credential | OpenBao deployment `.env` after rollout (`OPENBAO_RESTIC_PASSWORD`, or a zerobyte API key under decision 9) | Read-only use only; outside OpenBao; see decision 9. |
+| Freshness probe credential | OpenBao deployment `.env` after rollout (`OPENBAO_RESTIC_PASSWORD` — the approved decision 9 probe) | Read-only use only; outside OpenBao; see decision 9. |
 
 - **Backup encryption:** restic encrypts client-side (repo password) before
   anything leaves the host, so snapshots at rest on the Pi and on the LAN
@@ -587,13 +589,13 @@ What lives where (verified locations; "escrow" is an owner decision, §6):
 
 The freshness alerter is **independent of OpenBao and zerobyte**: it runs in
 the runner container and alerts via its own Discord webhook URL; the
-preferred probe (read-only restic) needs only the Pi and the repo password,
-both outside OpenBao. The alternative probe (zerobyte task history) is
-inherently zerobyte-dependent and is offered only as the owner's alternative
-(decision 9). Thresholds proposed (owner-tunable): staleness after 26 h
+approved probe (read-only restic, decision 9) needs only the Pi and the repo
+password, both outside OpenBao. The rejected alternative (zerobyte task
+history via a dedicated API key) is inherently zerobyte-dependent and was
+not selected. Thresholds **approved** (owner-tunable): staleness after 26 h
 (24 h cadence + 2 h grace), checked every 60 min, re-alert every 6 h while
-stale, one recovery message when fresh. Routing proposal: `failure`
-(+ `warning`) to Discord; `success` silent to avoid noise (owner decision).
+stale, one recovery message when fresh. Routing **approved**: `failure`
+(+ `warning`) to Discord; `success` silent to avoid noise.
 
 Known, accepted gaps: **correlated failure — the freshness loop runs in the
 same runner container as the snapshot endpoint, so a simultaneous runner
@@ -602,9 +604,9 @@ stays up** (zerobyte's failure alerting dies with zerobyte; the freshness
 alert dies with the runner); with the whole host down nothing can alert at
 all; and the freshness alert has a ≤26 h detection latency by design.
 
-### 3.8 Candidate schedule, retention and job filters (owner decision)
+### 3.8 Schedule, retention and job filters (approved 2026-12-20)
 
-| Parameter | Proposal | Alternatives |
+| Parameter | Decision | Alternatives considered |
 | --- | --- | --- |
 | Schedule | daily `10 03 * * *` Europe/Paris (off-peak; santa runs 03:40 — 30 min apart) | every 6 h; weekly |
 | zerobyte retention | `keepLast 30` (~1 month of daily snapshots) | 14; 90 |
@@ -680,48 +682,53 @@ both OpenBao and Backup projects run `redeployPolicy=never`:
 - A second, off-host copy target for the Pi repos (3-2-1 refinement).
 - OpenBao rekey / key rotation procedures (only referenced as remediation).
 
-## 6. Owner decisions still needed
+## 6. Owner decisions — recorded 2026-12-20 (approved package)
 
-1. **Architecture:** approve the webhook-driven runner sidecar (option A) or
-   the simpler cron-in-sidecar (option B) — recommendation: option A.
-2. **Schedule + retention:** daily `10 03 * * *` Europe/Paris with
-   `keepLast 30` and local-keep 3 — confirm or adjust.
-3. **Discord:** create the destination (which channel?), route
-   `failure`+`warning`, keep success silent; confirm freshness thresholds
-   (26 h / 60 min / 6 h).
-4. **Webhook bearer token:** require it on the runner endpoint
-   (recommended) or run unauthenticated on the internal network only.
-5. **Escrow:** method for off-host copies of `init-keys.json`
-   (unseal shares + root token) and the restic password — must exist
-   somewhere a host or Pi loss cannot destroy. **2026-12-20: the method is
-   DEFERRED by the owner and is now a mandatory gate — the implementation PR
-   must not be merged or applied until the owner supplies the non-secret
-   escrow LOCATION (the PR invents none and creates no escrow copy).**
-6. **Snapshot capability:** start from the read-only policy; grant `sudo`
-   on `sys/storage/raft/snapshot` only if the rollout capability test proves
-   the save fails without it — confirm this staged approach and record the
-   verified minimum at rollout.
-7. **restic check job** for the new openbao repo (daily subset check, the
-   immich-ofelia pattern) — approve now or defer until JobScheduler is
-   revisited.
-8. **Rehearsal cadence:** quarterly proposal (runbook §6).
-9. **Freshness probe credential:** read-only **restic** access with the repo
-   password held outside OpenBao (preferred — independent of zerobyte, and
-   the password is already escrowed material) **versus** a dedicated
-   **expiring read-only zerobyte API key** limited to task/snapshot history
-   (inherently zerobyte-dependent, needs key lifecycle management). Choose
-   one; the runner implements only the chosen probe.
-10. **Restic-password file protection — fully resolved (2026-12-20):** the
-    checkout copy (`Backups/.restic_pass`) was removed by the owner, both
-    live files are **verified mode 0600** (`Backup/.restic_pass`,
+The owner approved the recommended package on 2026-12-20. Recorded states:
+
+1. **Architecture — APPROVED:** the webhook-driven runner sidecar (option A).
+   The cron-in-sidecar (option B) was not selected.
+2. **Schedule + retention — APPROVED:** daily `10 03 * * *` Europe/Paris,
+   zerobyte `keepLast 30`, local staging keeps the newest 3 runner-generated
+   pairs.
+3. **Discord — APPROVED:** reuse the existing healthy Discord destination
+   (destination id 1); `warning`/`failure` notified, `start`/`success`
+   silent; freshness thresholds 26 h staleness / 60 min check / 6 h re-alert.
+   No new destination is created and no channel question remains.
+4. **Webhook bearer token — APPROVED (required):** `POST /snapshot` requires
+   the bearer secret; the unauthenticated-internal-only option was not
+   selected.
+5. **Escrow — METHOD SELECTED: offline encrypted copy.** Off-host copies of
+   `init-keys.json` (unseal shares + root token) and the restic password will
+   be kept as an offline encrypted copy, somewhere a host or Pi loss cannot
+   destroy. Only the non-secret **LOCATION is DEFERRED** and remains a
+   mandatory gate: the implementation PR must not be merged or applied until
+   the owner supplies it (the PR invents no location and creates no escrow
+   copy).
+6. **Snapshot capability — APPROVED:** the read-first staged approach — the
+   kit ships `read`-only and `sudo` is granted only if the rollout capability
+   test proves the save fails without it, recording the verified minimum.
+7. **restic integrity-check job — DEFERRED (approved deferral):** deferred
+   while the JobScheduler stack is stopped; revisiting it is tied to
+   JobScheduler, not an open design choice.
+8. **Rehearsal cadence — APPROVED:** quarterly scratch restore rehearsal
+   (runbook §6), owner-scheduled and not yet run.
+9. **Freshness probe credential — APPROVED:** read-only **restic** probe with
+   the repo password held outside OpenBao (independent of zerobyte). The
+   dedicated expiring read-only zerobyte API-key alternative was not
+   selected; the runner implements only the restic probe.
+10. **Restic-password file protection — RESOLVED (2026-12-20):** the checkout
+    copy (`Backups/.restic_pass`) was removed by the owner, both live files
+    are **verified mode 0600** (`Backup/.restic_pass`,
     `JobScheduler/.restic_pass`), and the **`.gitignore` rule covering
-    local restic repository passwords is merged** on `main`. No open
-    decision remains. Values were never read for this finding.
-11. **Manifest inventory grant — approved 2026-12-20:** the metadata-names-only
-    policy block (§3.4) is approved and ships enabled in the implementation PR
-    (`OPENBAO_METADATA_INVENTORY=enabled` in the compose example; the runner
-    records KV metadata names/version counts to depth 2 and AppRole role names
-    only, never values, with bounded recursion). The runner-side opt-out stays:
-    when disabled or ungranted the manifest records `"inventory": "not-granted"`,
-    with the restore falling back to the kit state at `source_git_commit` plus
-    the owner's App Factory operation reports.
+    local restic repository passwords is merged** on `main`. Values were
+    never read for this finding.
+11. **Manifest inventory grant — APPROVED and enabled:** the
+    metadata-names-only policy block (§3.4) ships enabled in the
+    implementation PR (`OPENBAO_METADATA_INVENTORY=enabled` in the compose
+    example); the runner records KV metadata names/version counts to depth 2
+    and AppRole role names only — never values — with bounded recursion. The
+    runner-side opt-out stays: when disabled or ungranted the manifest
+    records `"inventory": "not-granted"`, with the restore falling back to
+    the kit state at `source_git_commit` plus the owner's App Factory
+    operation reports.

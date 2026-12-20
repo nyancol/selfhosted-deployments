@@ -10,18 +10,19 @@ exists but is **unmerged and unapplied** (see BACKUP-DESIGN.md §0). The restore
 procedures below are unchanged and remain owner-run with root. Standing gates
 and rules that the implementation does not change:
 
-- **Escrow first.** The off-host escrow LOCATION for `init-keys.json` (Shamir
-  shares + root token) and the restic password is **deferred and mandatory**:
-  no merge/apply of the implementation PR until the owner supplies it, and no
-  restore can succeed without the original shares — escrow is what makes a
-  host loss survivable.
+- **Escrow method selected; LOCATION deferred and mandatory.** The owner
+  selected the offline-encrypted-copy method for off-host copies of
+  `init-keys.json` (unseal shares + root token) and the restic password; only
+  the non-secret LOCATION is deferred and mandatory: no merge/apply of the
+  implementation PR until the owner supplies it, and no restore can succeed
+  without the original shares — escrow is what makes a host loss survivable.
 - **`OPENBAO_SOURCE_COMMIT` at every snapshot.** The owner sets it to the
   exact Arcane `lastSyncCommit` after a sync confirms that commit and before
   EVERY config/kit redeploy (§3 below); the runner fails closed when it is
   unset. On the restore side the rule is the mirror image: config/compose and
   kit expectations come from the manifest's exact `source_git_commit` —
   **never local git HEAD, never today's main** (§2, §3).
-- **Quarterly scratch rehearsal (§6):** deferred — owner-scheduled, not run
+- **Quarterly scratch rehearsal (§6):** approved — owner-scheduled, not run
   yet. The runbook's procedures are rehearsed only in a scratch target.
 - **Read-first capability test:** the backup AppRole ships read-only; `sudo`
   on the snapshot path is granted only if a future owner-approved capability
@@ -353,11 +354,11 @@ original shares. Copies taken while the server ran are **not** trustworthy
 (§2 of BACKUP-DESIGN.md). This path is last-resort; it preserves the
 existing keys, so no `-force` dance applies — but §4a still applies.
 
-## 6. Scratch restore rehearsal plan (future, owner-scheduled)
+## 6. Scratch restore rehearsal plan (approved quarterly; owner-scheduled, not yet run)
 
 Goal: prove end-to-end restorability without touching prod — the same
-discipline the santa backup proved on day one. Proposed cadence: **quarterly
-(owner decision)** and after any key rotation or OpenBao version change.
+discipline the santa backup proved on day one. Approved cadence: **quarterly
+(owner-scheduled, not yet run)** and after any key rotation or OpenBao version change.
 
 1. **Fetch a snapshot** from the Pi repo (restic/zerobyte restore to a temp
    dir) **together with its manifest**; verify the file's size + sha256
