@@ -401,31 +401,38 @@ The approved job settings, for the record; creating the backup job is a
 not something this PR performs: daily `10 03 * * *` Europe/Paris; zerobyte
 retention `keepLast 30`; local staging keeps newest 3 runner-generated pairs
 (runner-side prune); include only `/auto/*.snap` + `/auto/*.manifest.json`;
-exclude the freshness marker (`auto/.freshness-alert-state.json`), temp files
-(`.tmp-*`), parent-dir artifacts and anything outside `auto/` — and **never**
-the live raft data dir (the runner takes the official raft snapshot
-endpoint's output; no live `/openbao/data` copy is ever mounted or backed
-up); authenticated pre-backup webhook
+exclude temp files (`.tmp-*`), parent-dir artifacts and anything outside
+`auto/` — and **never** the live raft data dir (the runner takes the official
+raft snapshot endpoint's output; no live `/openbao/data` copy is ever mounted
+or backed up); authenticated pre-backup webhook
 `POST http://openbao-snapshot:8080/snapshot` with `Authorization: Bearer
 <OPENBAO_SNAPSHOT_WEBHOOK_SECRET>` (a non-2xx fails the backup before restic
 runs); Discord destination: reuse the existing healthy destination,
-`warning`/`failure` notified, `start`/`success` silent. Independent of the
-job, the runner itself runs the restic freshness loop (60-min read-only
-`restic snapshots --latest 1 --json` probe; 26 h staleness → generic Discord
-warning, deduped/repeating every 6 h via a mode-0600 marker in `auto/`; one
-recovery message) — that is runner behavior, not a zerobyte notification. A
-restic integrity-check job for this repo stays **deferred while JobScheduler
-is stopped** (approved deferral, not an open choice).
+`warning`/`failure` notified, `start`/`success` silent.
+
+**Owner decision 2026-12-20: no independent runner freshness probe.** The
+originally designed runner-side restic staleness loop (26 h threshold,
+Discord webhook in the runner, mode-0600 marker in `auto/`) was REMOVED —
+the runner contains no restic, no Discord webhook and no marker. Backup
+alerting is zerobyte's own per-schedule failure/warning notifications through
+the existing healthy Discord destination id 1 (start/success silent); the
+owner explicitly accepted that a silently stopped or disabled
+zerobyte/schedule (or a broken destination) alerts nobody. A restic
+integrity-check job for this repo stays **deferred while JobScheduler is
+stopped** (approved deferral, not an open choice).
 
 ### Gates before any of this becomes live
 
-Apply is gated by two standing owner approvals — the deferred non-secret
-**escrow LOCATION** (mandatory before merge/apply; no escrow copy is created
-by the PR) and a **separate apply approval** — and both apply in front of
-**every** apply step below. The sequence aligns with BACKUP-DESIGN.md §4 and
-is deliberately **credential-first**: the AppRole is created before any
-`.env` that references it, and the runner never starts before its
-credentials and capability are verified:
+Escrow is **SATISFIED** (owner decision 2026-12-20): the offline encrypted
+copies of `init-keys.json` (Shamir shares + root token) and the restic
+password live on a **USB key kept off-host, owner-maintained** — the owner
+periodically confirms the key exists, is readable, and holds current copies
+(non-secret documented procedure only; the PR creates no escrow copy). The
+remaining standing gate is the **separate owner apply approval**, which
+applies in front of **every** apply step below. The sequence aligns with
+BACKUP-DESIGN.md §4 and is deliberately **credential-first**: the AppRole is
+created before any `.env` that references it, and the runner never starts
+before its credentials and capability are verified:
 
 1. Merge the PR → Arcane syncs both projects (**files only**;
    `redeployPolicy=never` means nothing runs yet).
@@ -434,8 +441,8 @@ credentials and capability are verified:
    `openbao-backup-policy` and the `openbao-backup` AppRole. Root is used
    only for this owner-run provisioning step.
 3. Owner generates the 30-day SecretID and writes the complete deployment
-   `.env` mode 0600: AppRole pair, webhook secret, freshness credentials,
-   and the exact Arcane `lastSyncCommit` as `OPENBAO_SOURCE_COMMIT`
+   `.env` mode 0600: AppRole pair, webhook secret, and the exact Arcane
+   `lastSyncCommit` as `OPENBAO_SOURCE_COMMIT`
    (repeated at every future config/kit rollout). No secret values go into
    git or logs.
 4. Owner performs the **read-first capability test** with the new AppRole
@@ -451,11 +458,11 @@ credentials and capability are verified:
    volume (`/openbao-snapshots`); then the owner creates the backup job +
    webhook header + Discord routing in the zerobyte UI/API (reuse the
    existing healthy destination; warning/failure on, start/success silent).
-7. Read-only probe check: `restic snapshots --latest 1 --json` succeeds
-   against the new repo → **Backup now** test → first real snapshot +
-   manifest → owner-scheduled quarterly **scratch restore rehearsal**
-   (runbook §6, not yet run) → evidence recorded here, same as the santa
-   rollout.
+7. Verify and rehearse: repo reachability is proven by zerobyte's own
+   **Backup now** test (the runner carries no restic — the freshness probe
+   was removed by owner decision) → first real snapshot + manifest →
+   owner-scheduled quarterly **scratch restore rehearsal** (runbook §6, not
+   yet run) → evidence recorded here, same as the santa rollout.
 
 ## Behavior and rollback
 

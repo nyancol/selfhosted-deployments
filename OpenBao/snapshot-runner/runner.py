@@ -22,23 +22,19 @@ Webhook-driven sidecar for the OpenBao compose stack. Behavior contract
 - Any other route/method fails closed (404/405); errors are generic 5xx and
   never include exception text, tokens, credentials or URLs.
 
-Freshness loop (every FRESHNESS_CHECK_MINUTES): executes
-`restic snapshots --latest 1 --json` directly (no shell) against
-RESTIC_REPOSITORY with RESTIC_PASSWORD from env (both outside OpenBao). Empty
-result, an old snapshot, a parse error or a probe failure is STALE, never
-fresh. After STALE_AFTER_HOURS it posts a generic warning to the Discord
-webhook URL from env, deduplicated by a mode-0600 marker inside auto/
-(excluded from backups by the zerobyte include filter), re-alerting every
-REPEAT_ALERT_HOURS while stale, and on recovery it clears the marker only
-after the recovery POST succeeds (a failed POST retains the marker for
-retry). Discord posts use the same cross-host-redirect-protected opener as
-the OpenBao calls; the webhook URL and response bodies are never logged.
+Alerting (owner decision 2026-12-20): the independent staleness probe is
+REMOVED. Backup alerting is zerobyte's own per-schedule failure/warning
+notifications through the existing healthy Discord destination id 1
+(start/success silent); there is no runner-side restic probe, no Discord
+webhook in the runner and no freshness marker. Accepted consequence: a
+silently stopped or disabled zerobyte/schedule (or a broken notification
+destination) alerts nobody, as does a whole-host failure.
 
-Secret rules: AppRole credentials, webhook secret, restic password and the
-Discord webhook URL are read from env, used in memory only, never logged and
-never written to any file. Vault-content inventory (when
-OPENBAO_METADATA_INVENTORY=enabled) records metadata NAMES and version counts
-to depth 2 plus AppRole role NAMES only — no secret values, bounded recursion.
+Secret rules: the AppRole credentials and the snapshot webhook secret are
+read from env, used in memory only, never logged and never written to any
+file. Vault-content inventory (when OPENBAO_METADATA_INVENTORY=enabled)
+records metadata NAMES and version counts to depth 2 plus AppRole role NAMES
+only — no secret values, bounded recursion.
 """
 
 from __future__ import annotations
@@ -50,10 +46,8 @@ import logging
 import os
 import re
 import stat
-import subprocess
 import threading
 import time
-import urllib.error
 import urllib.request
 import uuid
 from datetime import datetime, timezone
@@ -69,8 +63,6 @@ GZIP_MAGIC = b"\x1f\x8b"
 MAX_SNAPSHOT_BYTES = 1 << 30  # 1 GiB defensive cap; real snapshots are ~174 KB
 CHUNK = 64 * 1024
 
-MARKER_NAME = ".freshness-alert-state.json"  # excluded from backups by design
-
 DEFAULTS = {
     "BAO_ADDR": "http://openbao:8200",
     "SNAPSHOTS_DIR": "/snapshots",
@@ -78,10 +70,6 @@ DEFAULTS = {
     "LISTEN_HOST": "0.0.0.0",
     "KEEP_LOCAL": "3",
     "OPENBAO_METADATA_INVENTORY": "disabled",
-    "FRESHNESS_CHECK_MINUTES": "60",
-    "STALE_AFTER_HOURS": "26",
-    "REPEAT_ALERT_HOURS": "6",
-    "RESTIC_BINARY": "restic",
     "HTTP_TIMEOUT_SECONDS": "300",
 }
 
@@ -119,6 +107,13 @@ def _int_env(env: dict, name: str, default: int) -> int:
         return default
 
 
+def _unlink_quiet(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
 class Config:
     """Runner configuration, read once from the environment."""
 
@@ -131,17 +126,10 @@ class Config:
         self.listen_port = _int_env(e, "LISTEN_PORT", 8080)
         self.keep_local = _int_env(e, "KEEP_LOCAL", 3)
         self.metadata_inventory = e["OPENBAO_METADATA_INVENTORY"].strip().lower() == "enabled"
-        self.freshness_minutes = _int_env(e, "FRESHNESS_CHECK_MINUTES", 60)
-        self.stale_after_hours = _int_env(e, "STALE_AFTER_HOURS", 26)
-        self.repeat_alert_hours = _int_env(e, "REPEAT_ALERT_HOURS", 6)
-        self.restic_binary = e["RESTIC_BINARY"]
-        self.restic_repository = e.get("RESTIC_REPOSITORY", "")
-        self.restic_password = e.get("RESTIC_PASSWORD", "")
         self.bao_role_id = e.get("BAO_ROLE_ID", "")
         self.bao_secret_id = e.get("BAO_SECRET_ID", "")
         self.webhook_secret = e.get("OPENBAO_SNAPSHOT_WEBHOOK_SECRET", "")
         self.source_commit = e.get("OPENBAO_SOURCE_COMMIT", "")
-        self.discord_webhook_url = e.get("DISCORD_WEBHOOK_URL", "")
         self.http_timeout = _int_env(e, "HTTP_TIMEOUT_SECONDS", 300)
 
     @property
@@ -307,7 +295,7 @@ class OpenBaoClient:
 
 
 # ---------------------------------------------------------------------------
-# Snapshot store: atomic writes, manifest, prune, marker
+# Snapshot store: atomic writes, manifest, prune
 # ---------------------------------------------------------------------------
 
 
@@ -408,9 +396,9 @@ class SnapshotStore:
     def prune(self, keep: int) -> dict:
         """Prune only exact runner-generated pairs inside auto/, newest first.
 
-        Never follows symlinks, never leaves auto/, never touches temp files,
-        the marker, or anything not matching the exact runner name patterns.
-        A symlinked auto/ is rejected before any scan or unlink.
+        Never follows symlinks, never leaves auto/, never touches temp files
+        or anything not matching the exact runner name patterns. A symlinked
+        auto/ is rejected before any scan or unlink.
         """
         auto = self._check_auto_dir()
         try:
@@ -427,7 +415,7 @@ class SnapshotStore:
             if m:
                 ts = m.group(1)
             if ts is None or not entry.is_file(follow_symlinks=False):
-                skipped += 1  # symlinks, temp files, marker, anything else
+                skipped += 1  # symlinks, temp files, anything else
                 continue
             # Paranoid containment check: target must resolve inside auto/.
             if os.path.dirname(os.path.realpath(entry.path)) != auto:
@@ -445,189 +433,6 @@ class SnapshotStore:
                 except OSError:
                     LOG.error("prune unlink failed for a runner-pair file")
         return {"deleted": deleted, "kept": len(kept_ts), "skipped": skipped}
-
-    # -- freshness marker + local artifact age ------------------------------
-
-    @property
-    def marker_path(self) -> str:
-        return os.path.join(self.cfg.auto_dir, MARKER_NAME)
-
-    def read_marker(self) -> dict | None:
-        try:
-            with open(self.marker_path, "rb") as f:
-                return json.load(f)
-        except (OSError, ValueError):
-            return None
-
-    def write_marker(self, state: dict) -> None:
-        data = (json.dumps(state, sort_keys=True) + "\n").encode()
-        self.atomic_write(self.marker_path, iter([data]))
-
-    def clear_marker(self) -> None:
-        try:
-            os.unlink(self.marker_path)
-        except FileNotFoundError:
-            pass
-
-    def newest_snap_age_hours(self) -> float | None:
-        newest: float | None = None
-        try:
-            for entry in os.scandir(self.cfg.auto_dir):
-                if entry.is_file(follow_symlinks=False) and SNAP_RE.match(entry.name):
-                    mtime = entry.stat(follow_symlinks=False).st_mtime
-                    newest = mtime if newest is None else max(newest, mtime)
-        except OSError:
-            return None
-        if newest is None:
-            return None
-        return max(0.0, (utcnow().timestamp() - newest) / 3600.0)
-
-
-# ---------------------------------------------------------------------------
-# Freshness probe + Discord alerting
-# ---------------------------------------------------------------------------
-
-
-class ResticProbe:
-    def __init__(self, cfg: Config):
-        self.cfg = cfg
-
-    def latest(self) -> dict:
-        """Read-only probe: `restic snapshots --latest 1 --json` (no shell).
-
-        Returns {"fresh": bool, "reason": str, "age_hours": float|None}.
-        Empty result, old snapshot, parse error or probe failure is stale.
-        """
-        if not self.cfg.restic_repository or not self.cfg.restic_password:
-            return {"fresh": False, "reason": "probe-unconfigured", "age_hours": None}
-        cmd = [self.cfg.restic_binary, "snapshots", "--latest", "1", "--json"]
-        # Minimal child environment: only required non-secret runtime variables
-        # plus the two restic inputs. Runner secrets (AppRole pair, snapshot
-        # webhook secret, Discord webhook URL, …) must never reach the child.
-        env = {}
-        for key in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL",
-                    "SSL_CERT_FILE", "SSL_CERT_DIR"):
-            if key in os.environ:
-                env[key] = os.environ[key]
-        env["RESTIC_REPOSITORY"] = self.cfg.restic_repository
-        env["RESTIC_PASSWORD"] = self.cfg.restic_password
-        try:
-            proc = subprocess.run(cmd, env=env, capture_output=True,
-                                  timeout=self.cfg.http_timeout)
-        except (subprocess.TimeoutExpired, OSError):
-            LOG.error("freshness probe failed rc=subprocess-error")
-            return {"fresh": False, "reason": "probe-failed", "age_hours": None}
-        if proc.returncode != 0:
-            # stderr is never logged (it could name repo paths); code only.
-            LOG.error("freshness probe failed rc=%d", proc.returncode)
-            return {"fresh": False, "reason": "probe-failed", "age_hours": None}
-        try:
-            data = json.loads(proc.stdout.decode("utf-8", "replace"))
-            if not isinstance(data, list):
-                raise ValueError("unexpected probe payload shape")
-            if not data:
-                return {"fresh": False, "reason": "empty-repository", "age_hours": None}
-            newest_txt = max(s["time"] for s in data)
-            newest = datetime.fromisoformat(str(newest_txt).replace("Z", "+00:00"))
-            if newest.tzinfo is None:
-                newest = newest.replace(tzinfo=timezone.utc)
-            age_h = (utcnow() - newest).total_seconds() / 3600.0
-        except (ValueError, KeyError, TypeError):
-            LOG.error("freshness probe parse failed")
-            return {"fresh": False, "reason": "parse-error", "age_hours": None}
-        fresh = age_h <= self.cfg.stale_after_hours
-        return {"fresh": fresh, "reason": "ok" if fresh else "stale-snapshot",
-                "age_hours": age_h}
-
-
-class DiscordAlert:
-    def __init__(self, cfg: Config):
-        self.cfg = cfg
-
-    def post(self, content: str) -> bool:
-        """POST a generic message. Never logs the URL or the response body."""
-        if not self.cfg.discord_webhook_url:
-            LOG.error("freshness alert not sent: webhook not configured")
-            return False
-        body = json.dumps({"content": content}).encode()
-        req = urllib.request.Request(
-            self.cfg.discord_webhook_url, data=body, method="POST",
-            headers={"Content-Type": "application/json"})
-        try:
-            # Same cross-host-redirect-protected opener as the OpenBao calls.
-            with _OPENER.open(req, timeout=15) as resp:
-                ok = 200 <= resp.status < 300
-        except Exception:
-            LOG.error("freshness alert post failed")  # no URL, no body, ever
-            return False
-        if not ok:
-            LOG.error("freshness alert post rejected (non-2xx)")
-        return ok
-
-
-def _parse_iso(value) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    except ValueError:
-        return None
-
-
-def _unlink_quiet(path: str) -> None:
-    try:
-        os.unlink(path)
-    except OSError:
-        pass
-
-
-def evaluate_freshness(cfg: Config, store: SnapshotStore, probe: ResticProbe,
-                       alert: DiscordAlert) -> str:
-    """One freshness cycle. Returns a generic action label (also used by tests)."""
-    result = probe.latest()
-    local_age = store.newest_snap_age_hours()
-    local_txt = "%.1fh ago" % local_age if local_age is not None else "none present"
-    marker = store.read_marker()
-    if result["fresh"]:
-        if marker:
-            age_txt = ("%.1fh" % result["age_hours"]) if result["age_hours"] is not None else "?"
-            if alert.post("[openbao-backup] freshness RECOVERED: the restic freshness "
-                          "probe reports a recent snapshot again (newest snapshot %s old)."
-                          % age_txt):
-                store.clear_marker()
-                LOG.info("freshness recovered; recovery message sent")
-                return "recovered"
-            # Never report recovery (or lose the marker) on a failed POST:
-            # the next cycle retries the recovery message.
-            LOG.error("freshness recovery alert failed; marker retained for retry")
-            return "recovery-failed"
-        return "fresh"
-    # Stale (empty, old, parse error or probe failure) — never fresh.
-    if marker is None:
-        sent = alert.post(
-            "[openbao-backup] freshness WARNING: no successful restic snapshot in "
-            "the OpenBao backup repository within the last %dh (probe: %s). Newest "
-            "local auto/ snapshot artifact: %s (secondary context). Check the "
-            "zerobyte job and the Pi REST server."
-            % (cfg.stale_after_hours, result["reason"], local_txt))
-        if sent:
-            store.write_marker({"last_alert_utc": utcnow().isoformat(),
-                                "stale_since_utc": utcnow().isoformat()})
-        LOG.info("freshness stale (probe reason classed); first warning sent=%s", sent)
-        return "alerted"
-    last = _parse_iso(marker.get("last_alert_utc"))
-    if last is None or (utcnow() - last).total_seconds() >= cfg.repeat_alert_hours * 3600:
-        sent = alert.post(
-            "[openbao-backup] freshness WARNING (repeat): the OpenBao backup "
-            "repository is still stale (probe: %s). Newest local auto/ snapshot "
-            "artifact: %s (secondary context)." % (result["reason"], local_txt))
-        if sent:
-            store.write_marker({**marker, "last_alert_utc": utcnow().isoformat()})
-        LOG.info("freshness stale; repeat warning sent=%s", sent)
-        return "re-alerted"
-    return "stale-quiet"
-
 
 # ---------------------------------------------------------------------------
 # HTTP server
@@ -837,18 +642,6 @@ def build_server(cfg: Config) -> ThreadingHTTPServer:
     return server
 
 
-def freshness_loop(cfg: Config, stop: threading.Event) -> None:
-    store = SnapshotStore(cfg)
-    probe = ResticProbe(cfg)
-    alert = DiscordAlert(cfg)
-    while not stop.is_set():
-        try:
-            evaluate_freshness(cfg, store, probe, alert)
-        except Exception:
-            LOG.error("freshness cycle failed")
-        stop.wait(cfg.freshness_minutes * 60)
-
-
 def main() -> None:
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -864,8 +657,6 @@ def main() -> None:
         # Fail closed but keep serving /health; snapshots refuse to run.
         LOG.error("snapshot staging directory unavailable or unsafe; "
                   "snapshots will fail closed")
-    stop = threading.Event()
-    threading.Thread(target=freshness_loop, args=(cfg, stop), daemon=True).start()
     server = build_server(cfg)
     LOG.info("listening on port %d", cfg.listen_port)
     try:
@@ -873,7 +664,6 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        stop.set()
         server.server_close()
 
 

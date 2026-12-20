@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """unittest coverage for the OpenBao snapshot runner.
 
-Every network dependency is a fake running on loopback (fake OpenBao, fake
-Discord, fake restic executable on PATH). No real OpenBao, Pi, Discord, root
-token or production data is used — all credentials are dummies. Directories
-are temp dirs created per test.
+Every network dependency is a fake running on loopback (fake OpenBao).
+No real OpenBao, Pi, root token or production data is used — all credentials
+are dummies. Directories are temp dirs created per test. The independent
+freshness probe was REMOVED by owner decision 2026-12-20: no restic, no
+Discord and no marker appear anywhere in the runner or these tests.
 """
 
 from __future__ import annotations
@@ -35,8 +36,6 @@ WEBHOOK_SECRET = "dummy-webhook-secret"
 ROLE_ID = "dummy-role-id"
 SECRET_ID = "dummy-secret-id"
 FAKE_TOKEN = "fake-token-abc"
-RESTIC_PASSWORD = "dummy-restic-pass"
-DISCORD_TOKEN = "discord-secret-token"
 COMMIT = "a" * 40
 
 GZIP_BODY = gzip.compress(b"fake raft snapshot payload")
@@ -155,9 +154,6 @@ def make_cfg(snapshots_dir: str, bao_addr: str, **overrides) -> runner.Config:
         "BAO_SECRET_ID": SECRET_ID,
         "OPENBAO_SNAPSHOT_WEBHOOK_SECRET": WEBHOOK_SECRET,
         "OPENBAO_SOURCE_COMMIT": COMMIT,
-        "RESTIC_REPOSITORY": "rest:http://192.168.1.121:8000/openbao",
-        "RESTIC_PASSWORD": RESTIC_PASSWORD,
-        "DISCORD_WEBHOOK_URL": "",
         "OPENBAO_METADATA_INVENTORY": "disabled",
     }
     env.update(overrides)
@@ -248,52 +244,6 @@ def standard_openbao_routes(bao: FakeService, body: bytes = GZIP_BODY,
 
         bao.prefix_routes[("GET", "/v1/secret/metadata*")] = meta_dispatch
         bao.record("GET", "/v1/auth/approle/role", approle_list)
-
-
-def restic_snapshot_json(age_hours: float) -> bytes:
-    from datetime import datetime, timedelta
-    ts = (runner.utcnow() - timedelta(hours=age_hours)).isoformat()
-    return json.dumps([{"time": ts, "id": "deadbeef"}]).encode()
-
-
-def install_fake_restic(tmp: str, output: bytes, rc: int = 0) -> tuple[str, dict, str]:
-    """Create a fake `restic` executable; returns (bin_dir, env, argv_log_path).
-
-    The fake reads its own configuration from a file next to the executable
-    (the runner's minimal child environment deliberately passes no extra
-    variables), so the test also proves the child receives only allowlisted
-    environment variables.
-    """
-    log_path = os.path.join(tmp, "restic-calls.log")
-    envlog_path = os.path.join(tmp, "restic-env.log")
-    out_path = os.path.join(tmp, "restic-out.txt")
-    rc_path = os.path.join(tmp, "restic-rc.txt")
-    with open(out_path, "wb") as f:
-        f.write(output)
-    with open(rc_path, "w") as f:
-        f.write(str(rc))
-    bin_dir = os.path.join(tmp, "bin")
-    os.makedirs(bin_dir, exist_ok=True)
-    script_path = os.path.join(bin_dir, "restic")
-    with open(script_path, "w") as f:
-        f.write(
-            "#!/bin/sh\n"
-            'here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\n'
-            '. "$here/config"\n'
-            'echo "$@" >> "$FAKE_LOG"\n'
-            'printf "restic_password_set=%s\\n" '
-            '"$([ -n "$RESTIC_PASSWORD" ] && echo yes || echo no)" >> "$FAKE_LOG"\n'
-            'printf "restic_repo_set=%s\\n" '
-            '"$([ -n "$RESTIC_REPOSITORY" ] && echo yes || echo no)" >> "$FAKE_LOG"\n'
-            'env > "$FAKE_ENVLOG"\n'
-            'cat "$FAKE_OUT"\n'
-            'exit "$(cat "$FAKE_RC")"\n'
-        )
-    os.chmod(script_path, 0o755)
-    with open(os.path.join(bin_dir, "config"), "w") as f:
-        f.write('FAKE_LOG="%s"\nFAKE_OUT="%s"\nFAKE_RC="%s"\nFAKE_ENVLOG="%s"\n'
-                % (log_path, out_path, rc_path, envlog_path))
-    return bin_dir, {}, log_path
 
 
 class SnapshotEndpointTest(unittest.TestCase):
@@ -496,17 +446,10 @@ class SnapshotEndpointTest(unittest.TestCase):
     def test_no_secret_values_in_logs_or_responses(self):
         bao = FakeService()
         self.addCleanup(bao.stop)
-        discord = FakeService()
-        self.addCleanup(discord.stop)
-        discord.record("POST", "/webhook/" + DISCORD_TOKEN,
-                       lambda rec: (204, b"", None))
-        cfg, (status, payload) = self.run_snapshot(
-            bao, DISCORD_WEBHOOK_URL=discord.url("/webhook/" + DISCORD_TOKEN))
+        cfg, (status, payload) = self.run_snapshot(bao)
         self.assertEqual(status, 200)
         log_text = self.logs.text()
-        for secret in (WEBHOOK_SECRET, ROLE_ID, SECRET_ID, FAKE_TOKEN,
-                       RESTIC_PASSWORD, DISCORD_TOKEN,
-                       discord.url("/webhook/" + DISCORD_TOKEN)):
+        for secret in (WEBHOOK_SECRET, ROLE_ID, SECRET_ID, FAKE_TOKEN):
             self.assertNotIn(secret, log_text, "secret leaked to log: %r" % secret[:8])
         # Response metadata only.
         self.assertEqual(
@@ -514,7 +457,7 @@ class SnapshotEndpointTest(unittest.TestCase):
         with open(os.path.join(self.auto,
                                payload["file"].replace(".snap", ".manifest.json"))) as f:
             manifest_text = f.read()
-        for secret in (WEBHOOK_SECRET, ROLE_ID, SECRET_ID, FAKE_TOKEN, RESTIC_PASSWORD):
+        for secret in (WEBHOOK_SECRET, ROLE_ID, SECRET_ID, FAKE_TOKEN):
             self.assertNotIn(secret, manifest_text)
 
     # -- post-write failure containment (no unpaired new artifact) ----------
@@ -790,6 +733,35 @@ class SnapshotRouteAndConfigTest(unittest.TestCase):
     def _auto_list(self) -> list:
         return os.listdir(self.auto) if os.path.isdir(self.auto) else []
 
+    def test_no_freshness_subsystem_remains(self):
+        """Owner decision 2026-12-20: no independent probe, no Discord, no
+        marker, no freshness thread or env surface — anywhere."""
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "runner.py")) as f:
+            source = f.read()
+        for symbol in ("ResticProbe", "DiscordAlert", "evaluate_freshness",
+                       "freshness_loop", "read_marker", "write_marker",
+                       "clear_marker", "newest_snap_age_hours", "MARKER_NAME",
+                       "FRESHNESS_", "STALE_AFTER", "REPEAT_ALERT",
+                       "RESTIC_", "DISCORD_WEBHOOK_URL", "subprocess"):
+            self.assertNotIn(symbol, source,
+                             "freshness residue in runner.py: %s" % symbol)
+        cfg = make_cfg(self.tmp, "http://127.0.0.1:1",
+                       RESTIC_REPOSITORY="rest:x", RESTIC_PASSWORD="pw",
+                       DISCORD_WEBHOOK_URL="http://127.0.0.1:9/hook",
+                       FRESHNESS_CHECK_MINUTES="1")
+        for gone in ("restic_repository", "restic_password", "discord_webhook_url",
+                     "freshness_minutes", "stale_after_hours", "repeat_alert_hours"):
+            self.assertFalse(hasattr(cfg, gone),
+                             "Config still exposes %s" % gone)
+        # The server spawns no freshness/background thread: the only extra
+        # thread is the request handler machinery, none named "freshness".
+        server, _t = start_runner(cfg)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(server.server_close)
+        names = [t.name for t in threading.enumerate()]
+        self.assertFalse(any("freshness" in n.lower() for n in names), names)
+
     def test_health_ok_and_no_sensitive_data(self):
         bao = FakeService()
         self.addCleanup(bao.stop)
@@ -950,20 +922,18 @@ class PruneRulesTest(unittest.TestCase):
                 f.write(b"preserve")
             with open(os.path.join(self.auto, name), "wb") as f:
                 f.write(b"preserve")
-        # A manual snapshot with a different naming scheme, another run's temp
-        # file, and the freshness marker.
+        # A manual snapshot with a different naming scheme and another
+        # run's temp file.
         with open(os.path.join(self.auto, "manual-snapshot.snap"), "wb") as f:
             f.write(b"manual")
         with open(os.path.join(self.auto, ".tmp-other-run.tmp"), "wb") as f:
             f.write(b"temp")
-        self.store.write_marker({"last_alert_utc": "2026-01-01T00:00:00+00:00"})
         self.store.prune(3)
         for name in preserved_names:
             self.assertTrue(os.path.exists(os.path.join(self.parent, name)))
             self.assertTrue(os.path.exists(os.path.join(self.auto, name)))
         self.assertTrue(os.path.exists(os.path.join(self.auto, "manual-snapshot.snap")))
         self.assertTrue(os.path.exists(os.path.join(self.auto, ".tmp-other-run.tmp")))
-        self.assertTrue(os.path.exists(self.store.marker_path))
 
     def test_never_follows_symlinks_or_escapes_auto(self):
         for i in range(1, 5):
@@ -994,229 +964,6 @@ class PruneRulesTest(unittest.TestCase):
         self.assertNotIn("openbao-20260101T000000Z.manifest.json", remaining)
         self.assertEqual(len(remaining), 6)  # newest 3 timestamps, both kinds
         self.assertTrue(all("20260101T000000Z" not in name for name in remaining))
-
-
-class FreshnessTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp(prefix="runner-test-")
-        self.auto = os.path.join(self.tmp, "auto")
-        self.cfg = make_cfg(self.tmp, "http://127.0.0.1:1", DISCORD_WEBHOOK_URL="")
-        self.store = runner.SnapshotStore(self.cfg)
-        self.store.ensure_dirs()
-        self.logs = LogCapture()
-        runner.LOG.addHandler(self.logs)
-        runner.LOG.setLevel(logging.DEBUG)
-
-    def tearDown(self):
-        runner.LOG.removeHandler(self.logs)
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def _discord(self) -> FakeService:
-        if not hasattr(self, "_discord_svc"):
-            self._discord_svc = FakeService()
-            self.addCleanup(self._discord_svc.stop)
-            self._discord_svc.record(
-                "POST", "/webhook/" + DISCORD_TOKEN,
-                lambda rec: (getattr(self, "_discord_status", 204), b"ignored", None))
-        return self._discord_svc
-
-    def _evaluate(self, output: bytes, rc: int = 0, with_discord=True,
-                  discord_status=204, extra_env: dict | None = None):
-        self._discord_status = discord_status
-        if with_discord:
-            self.cfg.discord_webhook_url = self._discord().url(
-                "/webhook/" + DISCORD_TOKEN)
-        else:
-            self.cfg.discord_webhook_url = ""
-        self.bin_dir, self.restic_env, self.restic_log = install_fake_restic(
-            self.tmp, output, rc)
-        self.restic_envlog = os.path.join(self.tmp, "restic-env.log")
-        probe = runner.ResticProbe(self.cfg)
-        alert = runner.DiscordAlert(self.cfg)
-        env = {**self.restic_env, "PATH": self.bin_dir + os.pathsep +
-               os.environ["PATH"]}
-        env.update(extra_env or {})
-        with mock.patch.dict(os.environ, env):
-            action = runner.evaluate_freshness(self.cfg, self.store, probe, alert)
-        return action
-
-    def _envlog(self) -> str:
-        with open(self.restic_envlog) as f:
-            return f.read()
-
-    def _restic_argv(self) -> list:
-        with open(self.restic_log) as f:
-            lines = f.read().splitlines()
-        return lines[0].split(" ") if lines else []
-
-    def test_probe_runs_snapshots_latest_1_json_without_shell(self):
-        self.assertEqual(self._evaluate(restic_snapshot_json(1)), "fresh")
-        self.assertEqual(self._restic_argv(),
-                         ["snapshots", "--latest", "1", "--json"])
-        with open(self.restic_log) as f:
-            content = f.read()
-        self.assertIn("restic_password_set=yes", content)
-        self.assertIn("restic_repo_set=yes", content)
-        # No shell wrapper: the fake was invoked directly as an executable and
-        # the argv has no shell metacharacters.
-        self.assertEqual(len(self._discord().requests), 0)  # fresh: no alert
-
-    def test_fresh_result_no_alert_no_marker(self):
-        self.assertEqual(self._evaluate(restic_snapshot_json(1)), "fresh")
-        self.assertIsNone(self.store.read_marker())
-        self.assertEqual(os.listdir(self.auto), [])
-
-    def test_old_snapshot_is_stale_and_alerts_once(self):
-        action = self._evaluate(restic_snapshot_json(30))
-        self.assertEqual(action, "alerted")
-        self.assertEqual(len(self._discord().requests), 1)
-        body = json.loads(self._discord().requests[0]["body"].decode())
-        self.assertIn("freshness WARNING", body["content"])
-        # Generic alert: no repo URL, no password, no webhook URL.
-        self.assertNotIn("192.168.1.121", body["content"])
-        self.assertNotIn(RESTIC_PASSWORD, body["content"])
-        self.assertNotIn(DISCORD_TOKEN, body["content"])
-        marker = self.store.read_marker()
-        self.assertIsNotNone(marker)
-        self.assertEqual(_mode(self.store.marker_path), 0o600)
-        # Dedupe: an immediate second cycle stays quiet.
-        action = self._evaluate(restic_snapshot_json(30))
-        self.assertEqual(action, "stale-quiet")
-        self.assertEqual(len(self._discord().requests), 1)
-
-    def test_repeat_alert_after_repeat_window(self):
-        self._evaluate(restic_snapshot_json(30))
-        first = len(self._discord().requests)
-        # Age the marker past REPEAT_ALERT_HOURS (6h).
-        marker = self.store.read_marker()
-        from datetime import timedelta
-        marker["last_alert_utc"] = (runner.utcnow() - timedelta(hours=7)).isoformat()
-        self.store.write_marker(marker)
-        action = self._evaluate(restic_snapshot_json(30))
-        self.assertEqual(action, "re-alerted")
-        self.assertEqual(len(self._discord().requests), first + 1)
-
-    def test_recovery_message_sent_once_and_marker_cleared(self):
-        self._evaluate(restic_snapshot_json(30))  # goes stale, marker written
-        action = self._evaluate(restic_snapshot_json(1))  # fresh again
-        self.assertEqual(action, "recovered")
-        self.assertEqual(len(self._discord().requests), 2)
-        body = json.loads(self._discord().requests[1]["body"].decode())
-        self.assertIn("RECOVERED", body["content"])
-        self.assertIsNone(self.store.read_marker())
-        # A subsequent fresh cycle sends nothing further.
-        action = self._evaluate(restic_snapshot_json(1))
-        self.assertEqual(action, "fresh")
-        self.assertEqual(len(self._discord().requests), 2)
-
-    def test_empty_repository_is_stale(self):
-        action = self._evaluate(json.dumps([]).encode())
-        self.assertEqual(action, "alerted")
-        self.assertEqual(self._discord().requests[0] and
-                         json.loads(self._discord().requests[0]["body"].decode())
-                         ["content"].split("(probe: ")[1].split(")")[0],
-                         "empty-repository")
-
-    def test_probe_failure_is_stale_never_fresh(self):
-        action = self._evaluate(b"", rc=1)
-        self.assertEqual(action, "alerted")
-        content = json.loads(self._discord().requests[0]["body"].decode())["content"]
-        self.assertIn("probe-failed", content)
-
-    def test_parse_error_is_stale(self):
-        action = self._evaluate(b"not json at all", rc=0)
-        self.assertEqual(action, "alerted")
-        content = json.loads(self._discord().requests[0]["body"].decode())["content"]
-        self.assertIn("parse-error", content)
-
-    def test_unconfigured_probe_is_stale(self):
-        cfg = make_cfg(self.tmp, "http://127.0.0.1:1", RESTIC_REPOSITORY="",
-                       RESTIC_PASSWORD="")
-        self._discord_svc = FakeService()
-        self.addCleanup(self._discord_svc.stop)
-        self._discord_svc.record("POST", "/webhook/" + DISCORD_TOKEN,
-                                 lambda rec: (204, b"", None))
-        cfg.discord_webhook_url = self._discord_svc.url("/webhook/" + DISCORD_TOKEN)
-        store = runner.SnapshotStore(cfg)
-        store.ensure_dirs()
-        action = runner.evaluate_freshness(
-            cfg, store, runner.ResticProbe(cfg), runner.DiscordAlert(cfg))
-        self.assertEqual(action, "alerted")
-        content = json.loads(self._discord().requests[0]["body"].decode())["content"]
-        self.assertIn("probe-unconfigured", content)
-
-    def test_no_webhook_configured_still_classifies(self):
-        action = self._evaluate(restic_snapshot_json(30), with_discord=False)
-        self.assertEqual(action, "alerted")
-        self.assertEqual(self._discord().requests, [])
-
-    def test_alert_response_body_never_logged(self):
-        self._evaluate(restic_snapshot_json(30))
-        log_text = self.logs.text()
-        self.assertNotIn("ignored", log_text)  # fake response body
-        self.assertNotIn(DISCORD_TOKEN, log_text)
-        self.assertNotIn(self._discord().url("/webhook/" + DISCORD_TOKEN), log_text)
-
-    def test_restic_child_env_is_minimal_and_secret_free(self):
-        """The restic child gets only allowlisted vars + the restic inputs."""
-        secrets = {
-            "BAO_ROLE_ID": ROLE_ID,
-            "BAO_SECRET_ID": SECRET_ID,
-            "OPENBAO_SNAPSHOT_WEBHOOK_SECRET": WEBHOOK_SECRET,
-            "DISCORD_WEBHOOK_URL": "http://127.0.0.1:9/webhook/" + DISCORD_TOKEN,
-        }
-        action = self._evaluate(restic_snapshot_json(1), extra_env=secrets)
-        self.assertEqual(action, "fresh")
-        child_env = self._envlog()
-        # Runner secrets must be absent from the child environment...
-        for value in (ROLE_ID, SECRET_ID, WEBHOOK_SECRET, DISCORD_TOKEN):
-            self.assertNotIn(value, child_env)
-        self.assertNotIn("OPENBAO_SNAPSHOT_WEBHOOK_SECRET=", child_env)
-        self.assertNotIn("DISCORD_WEBHOOK_URL=", child_env)
-        self.assertNotIn("BAO_SECRET_ID=", child_env)
-        # ...while restic auth still works.
-        self.assertIn("RESTIC_REPOSITORY=rest:http://192.168.1.121:8000/openbao",
-                      child_env)
-        self.assertIn("RESTIC_PASSWORD=" + RESTIC_PASSWORD, child_env)
-        self.assertIn("PATH=", child_env)
-
-    def test_failed_recovery_retains_marker_and_retries(self):
-        self._evaluate(restic_snapshot_json(30))  # stale → marker written
-        self.assertIsNotNone(self.store.read_marker())
-        # Fresh again, but the recovery POST fails → no data loss.
-        action = self._evaluate(restic_snapshot_json(1), discord_status=500)
-        self.assertEqual(action, "recovery-failed")
-        self.assertIsNotNone(self.store.read_marker())  # marker retained
-        self.assertIn("recovery alert failed", self.logs.text())
-        # A later cycle with a working webhook completes the recovery.
-        action = self._evaluate(restic_snapshot_json(1), discord_status=204)
-        self.assertEqual(action, "recovered")
-        self.assertIsNone(self.store.read_marker())
-
-    def test_recovery_without_webhook_retains_marker(self):
-        self._evaluate(restic_snapshot_json(30))  # stale → marker written
-        action = self._evaluate(restic_snapshot_json(1), with_discord=False)
-        self.assertEqual(action, "recovery-failed")
-        self.assertIsNotNone(self.store.read_marker())
-
-    def test_discord_cross_host_redirect_refused(self):
-        self._evaluate(restic_snapshot_json(30))  # stale → marker written
-        svc = self._discord()
-        svc.set_extra_headers({"Location": "http://127.0.0.1:1/redirected"})
-        # Fresh probe → recovery POST hits a real 302 to another host →
-        # refused by the protected opener (the same one OpenBao requests
-        # use) → recovery-failed, marker retained for retry.
-        before = len(svc.requests)
-        action = self._evaluate(restic_snapshot_json(1), discord_status=302)
-        self.assertEqual(action, "recovery-failed")
-        self.assertIsNotNone(self.store.read_marker())
-        # Exactly one recovery POST was made and it was not followed.
-        recovery_calls = svc.requests[before:]
-        self.assertEqual(len(recovery_calls), 1)
-        # The webhook URL is still never logged.
-        self.assertNotIn(DISCORD_TOKEN, self.logs.text())
-        svc.set_extra_headers({})
-        self._discord_status = 204
 
 
 if __name__ == "__main__":

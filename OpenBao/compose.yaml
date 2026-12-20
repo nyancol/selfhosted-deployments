@@ -35,15 +35,14 @@ services:
   # locally built image — see snapshot-runner/BUILD.md for the build/verify
   # procedure; never a mutable tag. Publishes no ports; internal-only.
   snapshot-runner:
-    image: openbao-snapshot-runner@sha256:1056b9c6db3b46fbd219f05389f7307d51468f7f5dbed2eca52756f1a737b45f
+    image: openbao-snapshot-runner@sha256:418db9cefcf4e499c461a299d8ea5a70f7b3776fa74f4b96f8b67b112061a771
     container_name: openbao-snapshot
     restart: unless-stopped
     depends_on:
       - open_bao
     env_file:
-      # Created at rollout, 0600, gitignored: openbao-backup AppRole pair,
-      # OPENBAO_SNAPSHOT_WEBHOOK_SECRET, OPENBAO_RESTIC_PASSWORD,
-      # DISCORD_WEBHOOK_URL (names only: OpenBao/.env.sample).
+      # Created at rollout, 0600, gitignored: openbao-backup AppRole pair +
+      # OPENBAO_SNAPSHOT_WEBHOOK_SECRET (names only: OpenBao/.env.sample).
       - .env
     environment:
       BAO_ADDR: http://openbao:8200
@@ -56,13 +55,6 @@ services:
       # owner-approved): KV names/version counts to depth 2 + AppRole role
       # names. No values.
       OPENBAO_METADATA_INVENTORY: enabled
-      # Freshness inputs (§3.7): read-only restic probe against the Pi REST
-      # repo; password lives outside OpenBao via the deployment .env.
-      FRESHNESS_CHECK_MINUTES: "60"
-      STALE_AFTER_HOURS: "26"
-      REPEAT_ALERT_HOURS: "6"
-      RESTIC_REPOSITORY: rest:http://192.168.1.121:8000/openbao
-      RESTIC_PASSWORD: ${OPENBAO_RESTIC_PASSWORD}
       # REQUIRED at compose interpolation: the exact Arcane lastSyncCommit of
       # the OpenBao sync, set by the owner after the sync confirms that commit
       # and BEFORE the manual redeploy, at every config/kit rollout. An unset
