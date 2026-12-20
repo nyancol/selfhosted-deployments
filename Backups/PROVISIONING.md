@@ -52,7 +52,10 @@ main** (PR #10, merge commit
 Production approval is still LGTM-only: the merged state has NOT been applied
 to the running zerobyte — no santa repository, volume, backup job, schedule
 or webhook exists there yet, and no snapshot or rehearsal has run. Apply
-happens only via the explicit owner step below.
+happens only via the explicit owner step below. Still true after the
+2026-12-20 ReverseProxy (Caddy-block) redeploy: `redeployPolicy` remains
+`never` and the running zerobyte still has no santa mount and no `WEBHOOK_*`
+env (evidence in the snapshot section below).
 
 ### Live-policy status: merged state file-syncs automatically; apply requires a manual redeploy
 
@@ -123,19 +126,57 @@ Notes:
 - The preprod stack's volume
   (`secret-santa-preprod_secret-santa-preprod-data`) is not backed up either.
 
-### App-consistent snapshot — contract set, apply + secret staging pending
+### App-consistent snapshot — contract set, public hook path blocked at Caddy (live), apply + secret staging pending
 
 The santa operator has fixed the webhook integration contract; the endpoint
 ships in the secret-santa app PR (secret-santa#66, head
-`48133aeb4d11c2e52d7253e97a786f638be5ec54` — CI green, **not merged** as of
-2026-12-20, so no app behavior is live yet).
+`48133aeb4d11c2e52d7253e97a786f638be5ec54` — CI green, still open and
+unmerged as of 2026-12-20, so none of it is live: no endpoint, no hook
+secret, no backup job, schedule, snapshot or rehearsal).
 
-The owner chose to block the hook's public path at Caddy first (ReverseProxy
-PR in this repository, **not merged** — the block is proposed, not live): the
-public santa sites (`:8094` staging, `:8095` prod) return `404` for exactly
-`/api/v1/backup/snapshot` before the reverse_proxy handler, so the route is
-not publicly disclosed. The approved webhook origin is unchanged and
-unaffected: direct zerobyte → santa container traffic to
+The owner chose to block the hook's public path at Caddy first, and that
+block is now **merged and live**: ReverseProxy PR #12 in this repository
+merged at 2026-12-20T10:20:52Z as
+`100703564d03158919a1c4799800e6a562c3b34c` (approved head
+`7b3a5e00b82ee028e4d85e08d0a0413e6010b53b`). It adds an exact-path matcher
+on `/api/v1/backup/snapshot` to the santa-staging (`:8094`) and santa prod
+(`:8095`) site blocks, responding `404` before the `reverse_proxy` handler
+(`respond` sorts ahead of `reverse_proxy` in Caddy's default directive
+order), so the route is not publicly disclosed.
+
+Recreation and live-verification evidence (2026-12-20):
+
+- The default ReverseProxy redeploy did **not** recreate Caddy (the
+  Caddyfile is a bind mount; a plain redeploy recreates nothing when the
+  compose config itself is unchanged). The owner then approved and ran a
+  **forceRecreate** redeploy, which created the running Caddy container
+  `dfdf45a2b4a8abec73a3cea140ce8f5a71b242ecf7d845676a26f2f921b540e9` at
+  2026-12-20T10:42:44Z. An HTTP/2 stream error surfaced during the redeploy
+  window; it did **not** prevent the recreation — Arcane returned to
+  `running` with all three ReverseProxy services (caddy, cloudflared,
+  pocket-id) up at 10:43Z.
+- Public prod `:8095` and staging `:8094`: `/api/v1/backup/snapshot` and its
+  query variant return **404 with zero-byte bodies** — blocked before any
+  proxying.
+- Public prod `:8095`: `/` and `/api/health` return `200`;
+  `/api/v1/backup/snapshotX` still proxies and the app answers `401`
+  (24 bytes) — only the exact hook path is blocked, other paths still
+  proxy.
+- Public staging `:8094`: `/`, `/api/health` and `/api/v1/backup/snapshotX`
+  return `502` because `santa-staging` is absent — the standing preview-slot
+  condition — while the exact hook path is still blocked before proxying.
+- Direct from the running zerobyte (the approved origin, bypassing Caddy):
+  `http://santa:3000/` returns `200`; the hook
+  `http://santa:3000/api/v1/backup/snapshot` returns `401` because app PR
+  #66 is not live (the endpoint fails closed). Staging DNS (`santa-staging`)
+  is absent — the same existing preview-slot condition, not a block failure.
+- The Backups project was not touched by the ReverseProxy redeploy:
+  `redeployPolicy` remains `never` and the running zerobyte still has no
+  santa mount and no `WEBHOOK_*` env — the merged santa entries remain
+  unapplied.
+
+The approved webhook origin is unchanged and unaffected by the block: direct
+zerobyte → santa container traffic to
 `http://santa:3000` (`http://santa-staging:3000` for the preprod hook twin),
 which bypasses Caddy entirely. What the merged provisioning state already
 carries:
@@ -143,8 +184,9 @@ carries:
 - zerobyte env (compose, merged desired state — not yet in the running
   container): `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000`
   and `WEBHOOK_TIMEOUT=60`. The origin is the santa container itself — both
-  stacks are on `caddy_public` (verified reachable from zerobyte read-only),
-  so no shared-network or `extra_hosts` change is needed. The public Caddy
+  stacks are on `caddy_public` (re-verified 2026-12-20: direct
+  `http://santa:3000/` from the running zerobyte returns `200`), so no
+  shared-network or `extra_hosts` change is needed. The public Caddy
   fallback `https://santa.patates.club/...` is NOT proposed.
 - 60 s is the upstream default and the operator's minimum (the snapshot is
   expected to take seconds). The final timeout must be **measured after
