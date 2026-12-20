@@ -14,30 +14,29 @@ services:
     environment:
       - TZ=Europe/Paris
       # Declarative provisioning (zerobyte docs: guides/provisioning). The file
-      # manages LGTM (applied) and the Secret Santa repository/volume (merged
-      # desired state — PR #10, merge commit 3246959f, 2026-12-20T00:47:49Z —
-      # not yet applied to the running container).
-      # MERGE NOTE: the live Backup gitops sync has autoSync=true
-      # (syncInterval=5), so the merge reaches these project files
-      # automatically via the next sync; but redeployPolicy=never (set by the
-      # owner 2026-12-20T00:42Z) means provisioning does NOT apply until an
-      # explicit owner manual redeploy. Explicit owner apply = manual Arcane
-      # gitops sync + zerobyte redeploy.
+      # manages LGTM (applied) and the Secret Santa repository/volume —
+      # APPLIED 2026-12-20: the owner's explicit manual redeploy recreated
+      # zerobyte (container 8b99dac966eb…) at 10:55:10Z with the /santa-data
+      # mount and the WEBHOOK_* env below (merged desired state = running
+      # state).
+      # MERGE NOTE: redeployPolicy=never (owner, 2026-12-20T00:42Z) still
+      # means merges only file-sync (autoSync=true, syncInterval=5); any
+      # future provisioning change applies only via an explicit owner manual
+      # redeploy.
       # v0.46.0 startup sync adopts nothing
       # (it matches rows with provisioning_id set, and the 9 existing
       # UI-created resources have none), so listing those would insert
       # duplicates — they stay UI-managed until upstream supports adoption.
       - PROVISIONING_PATH=/config/provisioning.json
       # Backup webhooks for the santa pre-backup app-consistent snapshot
-      # (merged desired state, not yet in the running container — takes
-      # effect at the owner's explicit manual redeploy; see the MERGE NOTE
-      # above: file sync on merge is automatic, the redeploy that applies
-      # it is not, while redeployPolicy stays never).
+      # (APPLIED with the 2026-12-20T10:55:10Z redeploy: job 8WfAP7pV runs
+      # the pre-webhook with bearer auth; first snapshot + scratch restore
+      # rehearsal passed — see Backups/PROVISIONING.md).
       # Origin = the santa container itself: both stacks sit on caddy_public
       # (verified reachable from zerobyte), so no extra_hosts is needed.
-      # 60s is the upstream default and the santa operator's minimum;
-      # re-measure against the real snapshot after apply and adjust before
-      # relying on it.
+      # 60s is the upstream default and the santa operator's minimum; the
+      # verified hook run took 25ms and the first job run succeeded within
+      # the timeout.
       - WEBHOOK_ALLOWED_ORIGINS=http://santa:3000
       - WEBHOOK_TIMEOUT=60
     networks:

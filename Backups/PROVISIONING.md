@@ -44,19 +44,22 @@ to preserve:
 - the vaultwarden repository config carries explicit
   `uploadLimit`/`downloadLimit` objects with `enabled: false`.
 
-## Secret Santa entries (merged desired state; apply still gated on explicit owner redeploy)
+## Secret Santa entries (merged desired state; APPLIED 2026-12-20 — job live, first snapshot + restore rehearsal passed)
 
-The santa entries in `provisioning.json` are now **merged desired state on
-main** (PR #10, merge commit
-`3246959f0fd6b447988ae209736902f074791946`, merged 2026-12-20T00:47:49Z).
-Production approval is still LGTM-only: the merged state has NOT been applied
-to the running zerobyte — no santa repository, volume, backup job, schedule
-or webhook exists there yet, and no snapshot or rehearsal has run. Apply
-happens only via the explicit owner step below. Still true after the
-2026-12-20 ReverseProxy (Caddy-block) redeploy and the later Santa token
-staging + approved redeploys: the Backups `redeployPolicy` remains `never`
-and the running zerobyte still has no santa mount and no `WEBHOOK_*` env
-(evidence in the snapshot section below).
+The santa entries in `provisioning.json` are merged desired state on main
+(PR #10, merge commit
+`3246959f0fd6b447988ae209736902f074791946`, merged 2026-12-20T00:47:49Z)
+and are now **applied**: the owner executed the explicit apply step on
+2026-12-20 — the apply recreated the zerobyte container as
+`8b99dac966eb753ce8d03398b10ed1447e3d0eb7d79e8c6ceccd1d9284a60ffd` at
+2026-12-20T10:55:10Z, and the running container carries the read-only
+`/santa-data` mount and `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000` /
+`WEBHOOK_TIMEOUT=60` (the merged desired state is the running state). The
+Pi REST server answers `santa/config=200` and `places/config=200`. The
+backup job, a first manual snapshot and a scratch restore rehearsal
+followed the same day — evidence in the snapshot section below. Still
+explicitly open: monitoring/notification coverage for the job, and backup
+coverage of the OpenBao platform itself.
 
 ### Live-policy status: merged state file-syncs automatically; apply requires a manual redeploy
 
@@ -93,23 +96,33 @@ Post-merge state, re-read read-only from Arcane before this doc edit
   the desired compose state from the synced files, not the running
   container.)
 
-Therefore: **the merged desired state is now in the Backups project files
-(auto sync completed at 2026-12-20T00:52:34Z), but provisioning cannot
-apply until an explicit owner manual redeploy while `redeployPolicy`
-remains `never`.**
-Automatic apply-on-merge is no longer possible under this policy; if the
+Therefore: **the merged desired state sat in the Backups project files
+(auto sync completed at 2026-12-20T00:52:34Z) until the explicit owner
+manual redeploy — which was performed at 2026-12-20T10:55:10Z** (container
+`8b99dac966eb753ce8d03398b10ed1447e3d0eb7d79e8c6ceccd1d9284a60ffd`), when
+provisioning applied at container startup.
+Automatic apply-on-merge remains impossible under this policy; if the
 policy is ever changed back (or to any auto-redeploy mode), the
 apply-is-gated warning returns and further merges of provisioning changes
 must be re-gated the same way.
 
-### The owner-apply step
+### The owner-apply step — performed 2026-12-20
 
-Apply requires the explicit owner step — a manual Arcane gitops sync +
+Apply is the explicit owner step — a manual Arcane gitops sync +
 zerobyte project redeploy/recreate — followed by runtime/health checks and
 exact-delta verification (zerobyte logs `Synchronized 2 provisioned
 repositories and 2 provisioned volumes`; then verify the new rows: repo
 `secret-santa-in-pi` restic-init'd at `http://192.168.1.121:8000` path
 `secret-santa`, volume `santa` mounted at `/santa-data`).
+
+Performed 2026-12-20: the apply recreated the zerobyte container as
+`8b99dac966eb753ce8d03398b10ed1447e3d0eb7d79e8c6ceccd1d9284a60ffd` at
+10:55:10Z with the `/santa-data` read-only mount and
+`WEBHOOK_ALLOWED_ORIGINS=http://santa:3000` / `WEBHOOK_TIMEOUT=60` in its
+env; the Pi REST server answers `santa/config=200` and
+`places/config=200`. The backup job, first manual snapshot and scratch
+restore rehearsal followed the same day (evidence in the snapshot section
+below).
 
 | Entry | id | details |
 | --- | --- | --- |
@@ -127,7 +140,7 @@ Notes:
 - The preprod stack's volume
   (`secret-santa-preprod_secret-santa-preprod-data`) is not backed up either.
 
-### App-consistent snapshot — tokens staged, endpoint enabled and verified (snapshot ok), public block holds, zerobyte apply + job still pending
+### App-consistent snapshot — applied end-to-end: job live, first snapshot + scratch restore rehearsal passed, public block holds; monitoring + OpenBao coverage open
 
 The santa operator has fixed the webhook integration contract; the endpoint
 shipped in secret-santa app PR #66 (head
@@ -152,12 +165,33 @@ public request with the real bearer token still returns **404 with a
 zero-byte body** — the Caddy block holds even for fully authenticated
 callers.
 
-**Nothing on the zerobyte side has been approved or performed**: no apply
-of the merged santa provisioning entries (the Backups project was not part
-of the token staging or the Santa redeploys — `redeployPolicy` remains
-`never`, and the running zerobyte still has no santa mount and no
-`WEBHOOK_*` env), no webhook, no backup job, no schedule, no restore
-rehearsal, and no monitoring.
+**Rollout completed 2026-12-20, all owner-approved.** The explicit zerobyte
+apply recreated the container as
+`8b99dac966eb753ce8d03398b10ed1447e3d0eb7d79e8c6ceccd1d9284a60ffd` at
+10:55:10Z with the `/santa-data` read-only mount and
+`WEBHOOK_ALLOWED_ORIGINS=http://santa:3000` / `WEBHOOK_TIMEOUT=60` in env —
+the merged provisioning state is now the running state. The Pi REST server
+answers `santa/config=200` and `places/config=200`. Job `8WfAP7pV`
+(`secret-santa-backup-to-pi`) is **enabled**: cron `40 03 * * *`
+Europe/Paris (next run 2026-12-21T03:40:00+01:00), `keepLast 10`, include
+only `/app-backup.db` + `/ads`, exclude the live
+`app.db`/`app.db-wal`/`app.db-shm` and playlist content, `maxRetries 2` /
+`retryDelay 15`, pre-webhook `POST http://santa:3000/api/v1/backup/snapshot`
+with `Authorization: Bearer` auth. A manual run (task
+`01a2931b-0f86-7162-bc6f-a1554e151cc1`) **succeeded**: snapshot `7cf9bdde`
+contains only `app-backup.db` and four ads files — no live DB, WAL, SHM or
+playlist content.
+
+**Scratch restore rehearsal passed (2026-12-20):** the snapshot was
+restored into a scratch container; `integrity_check` ok before boot; app
+health returned HTTP 200 with db ok; spot counts showed 14 users and
+1 event; the scratch container, volume and temp dirs were removed
+afterwards; prod (container `e804417d`, DB size/mtime) was unchanged
+throughout.
+
+**Still explicitly open:** monitoring/notification coverage for the santa
+backup job, and backup coverage of the OpenBao platform itself. No token
+values are recorded anywhere in this repo.
 
 The owner chose to block the hook's public path at Caddy first, and that
 block is now **merged and live**: ReverseProxy PR #12 in this repository
@@ -198,10 +232,10 @@ Recreation and live-verification evidence (2026-12-20):
   delivered them, it answers as described above (`401` no auth / `403`
   wrong token / `200` staged token). Staging DNS (`santa-staging`) is
   absent — the same existing preview-slot condition, not a block failure.
-- The Backups project was not touched by the ReverseProxy redeploy:
-  `redeployPolicy` remains `never` and the running zerobyte still has no
-  santa mount and no `WEBHOOK_*` env — the merged santa entries remain
-  unapplied.
+- The Backups project was not touched by the ReverseProxy redeploy (at
+  that time `redeployPolicy` was still `never` and the zerobyte had no
+  santa mount and no `WEBHOOK_*` env); the explicit zerobyte apply followed
+  at 10:55:10Z — see the rollout record above.
 
 The approved webhook origin is unchanged and unaffected by the block: direct
 zerobyte → santa container traffic to
@@ -209,31 +243,37 @@ zerobyte → santa container traffic to
 which bypasses Caddy entirely. What the merged provisioning state already
 carries:
 
-- zerobyte env (compose, merged desired state — not yet in the running
-  container): `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000`
-  and `WEBHOOK_TIMEOUT=60`. The origin is the santa container itself — both
+- zerobyte env (running since the 2026-12-20T10:55:10Z apply):
+  `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000`
+  and `WEBHOOK_TIMEOUT=60` are in the running container. The origin is the
+  santa container itself — both
   stacks are on `caddy_public` (re-verified 2026-12-20: direct
   `http://santa:3000/` from the running zerobyte returns `200`), so no
   shared-network or `extra_hosts` change is needed. The public Caddy
   fallback `https://santa.patates.club/...` is NOT proposed.
 - 60 s is the upstream default and the operator's minimum (the snapshot is
-  expected to take seconds). A first internal measurement exists
-  (2026-12-20: the verified hook run completed in 25 ms); the end-to-end
-  duration inside a real zerobyte job still needs measuring on the job's
-  first run and adjusting before relying on the 60 s value.
+  expected to take seconds). First internal measurement: the verified hook
+  run completed in 25 ms; the first real job run (manual task
+  `01a2931b-0f86-7162-bc6f-a1554e151cc1`) succeeded, so the hook also
+  completed within the 60 s timeout. Re-check only if job durations grow.
 
-Apply-time steps (per-job, UI/API — jobs and webhooks are not
-file-provisionable in v0.46.0). The secrets are staged and the endpoint is
-verified (above); what remains is the zerobyte apply and the job creation
-— neither has been approved or performed:
+Apply record (per-job, UI/API — jobs and webhooks are not
+file-provisionable in v0.46.0; completed 2026-12-20 after the 10:55:10Z
+zerobyte apply):
 
-1. Pre-backup webhook URL: `POST http://santa:3000/api/v1/backup/snapshot`.
-   No post-backup webhook — the operator specified none; do not invent one.
-2. Authorization header: `Authorization: Bearer <SNAPSHOT_HOOK_TOKEN>`.
+1. Job `8WfAP7pV` (`secret-santa-backup-to-pi`), **enabled**: cron
+   `40 03 * * *` Europe/Paris (next run 2026-12-21T03:40:00+01:00),
+   `keepLast 10`, `maxRetries 2` / `retryDelay 15`.
+2. Path selection exactly as designed: include only `/app-backup.db` and
+   `/ads`; exclude the live `app.db`/`app.db-wal`/`app.db-shm` and
+   playlist content.
+3. Pre-backup webhook: `POST http://santa:3000/api/v1/backup/snapshot`
+   with `Authorization: Bearer <SNAPSHOT_HOOK_TOKEN>`. No post-backup
+   webhook — the operator specified none; do not invent one.
    Auth behavior verified 2026-12-20: no auth `401`, wrong token `403`,
-   staged token `200` — so a missing or mis-staged secret fails the backup
+   staged token `200` — a missing or mis-staged secret fails the backup
    loudly instead of snapshotting unauthenticated.
-3. Secret staging — **done (2026-12-20)**: separate prod/preprod values
+4. Secret staging — **done (2026-12-20)**: separate prod/preprod values
    staged as OpenBao KV version 1 at `secret/santa/prod/backup` /
    `secret/santa/preprod/backup`, field `hook_secret`, expiry
    2027-01-19T10:48:25Z; the approved Santa redeploy delivered
@@ -243,22 +283,23 @@ verified (above); what remains is the zerobyte apply and the job creation
    UI/API secret-handling flow — never into git, compose,
    provisioning.json or logs. The value stays out of this repo.
 
-Snapshot semantics (for verification after apply): the endpoint runs an
+Snapshot semantics (mechanism confirmed on the first real run): the
+endpoint runs an
 online better-sqlite3 `db.backup()` to a temp file in `/data`, fsync +
 atomic rename to `/data/app-backup.db`, then `PRAGMA integrity_check`; any
 failure or non-ok integrity returns non-2xx, which fails the pre-backup
 hook and stops the backup before restic runs.
 
-**Warning — no prod santa backup until the webhook is configured and
-verified end-to-end.** Backing up the live SQLite file directly is NOT
+**Never back up the live SQLite files directly.** Backing up the live
+SQLite file is NOT
 application-consistent: a plain file copy of `app.db` can miss transactions
-that are only in the WAL and can capture a torn state. The endpoint itself
-is now staged and verified (above), but no zerobyte apply, webhook, backup
-job, schedule, restore rehearsal or monitoring has been approved or
-performed — until the pre-backup snapshot webhook is live and verified
-end-to-end, no santa backup job may run against prod.
+that are only in the WAL and can capture a torn state. The app-consistent
+path is now verified end-to-end — endpoint verified, first snapshot
+`7cf9bdde`, scratch restore rehearsal passed — so keep the job's
+include/exclude rules exactly as configured: include only `/app-backup.db`
+and `/ads`, never the live DB files.
 
-**Future job selection (UI/API, when the job is created)** — paths relative
+**Job selection (as configured on job `8WfAP7pV`)** — paths relative
 to the volume (zerobyte mounts it at `/santa-data`):
 
 - include ONLY `/app-backup.db` (the webhook's atomic snapshot artifact;
