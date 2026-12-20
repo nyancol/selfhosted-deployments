@@ -741,11 +741,13 @@ backup before restic runs). Desired state for schedule id 5
 - **Retention:** `keepLast 10` (unchanged).
 - **Include:** ONLY the staging snapshot artifact `/app-snapshot.db`
   (relative to `/places-data`) — the webhook's atomic snapshot artifact,
-  santa pattern. The exact filename/path follows what the app-side
-  endpoint actually writes (the endpoint ships in
-  nyancol/1001-restaurants, handled by the app worker; no endpoint code
-  was on the app's origin/main when this was written) — adjust to the
-  app worker's reported path at job-update time.
+  santa pattern. **Confirmed contract** (nyancol/1001-restaurants PR #78,
+  branch `feat/backup-snapshot-hook`): the endpoint writes
+  `/data/app-snapshot.db` inside the places container, which is
+  `/app-snapshot.db` at the root of zerobyte's read-only `/places-data`
+  mount — exactly the expected shape recorded when this section was
+  written. Places has **no media/uploads content**, so the include set is
+  the snapshot file alone (unlike santa, which also includes `/ads`).
 - **Exclude:** the live `/app.db`, `/app.db-wal`, `/app.db-shm`
   (`/places-data/app.db*`) — a plain file copy of a live SQLite database
   is NOT application-consistent (transactions can sit only in the WAL);
@@ -757,7 +759,11 @@ backup before restic runs). Desired state for schedule id 5
   (`places:5173`) per the app's ops spec and `hermes.yaml`
   (`port_assertion: container_PORT_equals_caddy_target_no_host_publish`;
   the compose `PORT` default of 3000 is overridden in prod — verified,
-  not assumed). Zerobyte and places already share `caddy_public` (the
+  not assumed), then **confirmed against the live container** by a
+  read-only `docker inspect` of prod (PORT=5173, HOST=0.0.0.0, network
+  alias `places` on `caddy_public`) after the app worker's initial
+  `http://places:3000` report was settled — `http://places:5173` stands.
+  Zerobyte and places already share `caddy_public` (the
   santa precedent: required shared network), so no `extra_hosts` or new
   network is needed. The secret is staged app-side in OpenBao
   `secret/places/prod/backup` (santa pattern: KV version 1, field
@@ -822,9 +828,12 @@ merge — before the app endpoint activates.
 7. **Schedule time — DECIDED (owner, item 65):** the job **keeps**
    `15 03 * * *` Europe/Paris (03:15), `keepLast 10` unchanged — no
    03:40 realignment.
-8. **Staging-path confirmation** from the app-side endpoint: the include
-   path follows what the endpoint actually writes (expected shape
-   `/app-snapshot.db`; adjust to the app worker's reported path).
+8. **Staging path — CONFIRMED (1001-restaurants PR #78 contract):** the
+   endpoint writes `/data/app-snapshot.db` (== `/app-snapshot.db` at the
+   `/places-data` mount root); the include set is that snapshot file
+   alone — places has no media/uploads — with the live
+   `app.db`/`-wal`/`-shm` excluded. No further path reconciliation is
+   pending.
 9. **Schedule update executed** (id 5 `places-backup-to-pi`) exactly as
    decided, with read-back verification recorded at the time; verify the
    schedule's Discord warning/failure assignment then (destination id 1,
