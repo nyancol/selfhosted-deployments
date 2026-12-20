@@ -11,3 +11,6 @@ OpenBao/openbao/bootstrap.sh
 
 # Live cloudflared tunnel credentials — never commit.
 ReverseProxy/cloudflared/*.json
+
+# Local restic repository passwords — never commit.
+.restic_pass
