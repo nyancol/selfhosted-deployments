@@ -19,6 +19,8 @@ runbook of record stays the app's `.agents/skills/ops-data/SKILL.md`
 - The container was recreated on the volume (steps 6–7); the image was
   rebuilt at 18:33:56 CET carrying the endpoint code.
 - `GET /api/healthz` answered 200 (step 8).
+- The old bind dir was quarantined in place (step 9) — left untouched as
+  the instant rollback source; removal is a later owner decision.
 
 The canonical compose switch is **Brick-Master-Tracker PR #22** (merged as
 `c89178b`, live). The mirror compose copy formerly recorded in this repo
