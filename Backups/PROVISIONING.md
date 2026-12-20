@@ -44,38 +44,39 @@ to preserve:
 - the vaultwarden repository config carries explicit
   `uploadLimit`/`downloadLimit` objects with `enabled: false`.
 
-## Secret Santa entries (PROPOSAL-ONLY; PR blocked from merge on live policy)
+## Secret Santa entries (PROPOSAL-ONLY; apply gated on explicit owner redeploy)
 
 The santa entries in `provisioning.json` are a **proposal**: current
 production approval is LGTM-only. The entries stay visible here as proposed
-desired state, but **merging this PR alone is NOT inert under the current
-live Arcane policy** — see the risk below.
+desired state.
 
-### Live-policy merge risk (BLOCKED from merge until the owner decides)
+### Live-policy status: merge syncs files automatically; apply requires a manual redeploy
 
-A fresh read-only Arcane v3.3.1 API read (2026-12-20T00:40Z,
-`GET /api/agents/0/gitops/syncs`) shows the **Backup** sync (id
-`22dede6a-b271-4f27-a422-fc5664c7f876`, project
-`08b7886a-3afe-4db1-a4f2-e2aac01b11f9`) with `autoSync=true`,
-`syncInterval=5`, `redeployPolicy=running`, `redeployAfterSync=false`,
-`pullImageAfterSync=false`, branch `main`,
-`lastSyncCommit=462863c1b4be94c22665c18f5c95a1e71ecf1279`. With
-autoSync on and the running-project redeploy policy, **a merge to main can
-be picked up by the next automatic sync, which can redeploy the running
-Backup project, restart zerobyte, apply the Santa provisioning entries and
-`restic init` the new repository** — an automatic apply the owner has not
-approved. This conflicts with the owner's manual-apply-only decision, so the
-PR is **blocked from merge** until the owner either:
+Live policy verified by coordinator reads:
 
-- **(a)** disables the automatic redeploy (sets the Backup sync to the
-  approved manual policy) **before** merging, and then applies via the
-  explicit owner step below, or
-- **(b)** explicitly approves automatic apply on merge.
+- Read 2026-12-20T00:40Z (`GET /api/agents/0/gitops/syncs`): the **Backup**
+  sync (id `22dede6a-b271-4f27-a422-fc5664c7f876`, project
+  `08b7886a-3afe-4db1-a4f2-e2aac01b11f9`) had `autoSync=true`,
+  `syncInterval=5`, `redeployPolicy=running`, `redeployAfterSync=false`,
+  `pullImageAfterSync=false`, branch `main`,
+  `lastSyncCommit=462863c1b4be94c22665c18f5c95a1e71ecf1279` — with
+  `redeployPolicy=running`, a merge could have been auto-redeployed (an
+  automatic apply the owner had not approved; the PR was blocked).
+- Owner chose **disable auto-redeploy first**: at 2026-12-20T00:42Z the
+  coordinator changed ONLY `redeployPolicy` from `running` to `never` and
+  verified the rest unchanged (`autoSync=true`, `syncInterval=5`,
+  `redeployAfterSync=false`, `pullImageAfterSync=false`, branch `main`,
+  `lastSyncCommit=462863c…`, zero core-setting mismatches, project running;
+  no sync or redeploy was triggered).
 
-The live sync policy is not changed by this PR; these are documentation-only
-revisions.
+Therefore: **merging this PR still lets the next automatic sync update the
+Backups project files, but provisioning cannot apply until an explicit
+owner manual redeploy while `redeployPolicy` remains `never`.** Automatic
+apply-on-merge is no longer possible under this policy; if the policy is
+ever changed back (or to any auto-redeploy mode), the merge-is-gated
+warning returns and the PR must be re-blocked.
 
-### The owner-apply step (after (a), or as verified by (b))
+### The owner-apply step
 
 Apply requires the explicit owner step — a manual Arcane gitops sync +
 zerobyte project redeploy/recreate — followed by runtime/health checks and
