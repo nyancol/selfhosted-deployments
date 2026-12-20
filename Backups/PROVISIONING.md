@@ -547,11 +547,17 @@ in Brick-Master-Tracker and the mirror copy this repo briefly recorded
 The **migration runbook of record** (stop, copy the complete bind-dir
 contents — `brick.db`, `brick.db-wal`, `brick.db-shm`, `uploads/` —
 integrity-check the copy, switch the compose, manual redeploy, verify
-`/api/healthz` + data, quarantine the old bind dir) is the **ops-data skill
-in the application repository**:
-[nyancol/Brick-Master-Tracker `.agents/skills/ops-data/SKILL.md`](https://github.com/nyancol/Brick-Master-Tracker/blob/main/.agents/skills/ops-data/SKILL.md),
-maintained by the BrickTracker operator with the migration fold from
-Brick PR #22; it runs only with explicit owner approval.
+`/api/healthz` + data, quarantine the old bind dir) is
+[brick-tracker/MIGRATION.md](../brick-tracker/MIGRATION.md) in this repo —
+it now carries the **execution record**: the migration ran 2026-12-20
+~18:26–18:34 CET on explicit owner order (volume created and populated,
+checksums matched except the derived `-shm` touched by the read-only
+verification open, `integrity_check` ok, row counts identical on all 8
+tables, container recreated on the volume, `healthz` 200, image rebuilt
+18:33:56 CET with the endpoint code). The Brick-Master-Tracker ops-data
+skill (`.agents/skills/ops-data/SKILL.md`) remains the **restore** runbook
+of record; it carries no migration section (Brick PR #22 merged with the
+compose commit only).
 
 ### Canonical compose home — resolved (owner ruling)
 
@@ -561,7 +567,8 @@ The merge-time owner question recorded when the brick entries landed here
 each app repo owns its compose (santa/places pattern), and Brick
 PR #22 (`c89178b4`) is the canonical volume swap — merged and live (brick
 Arcane redeploys 2026-12-20 18:26/18:33 CET). The former
-`brick-tracker/compose.yaml` mirror in this repo is removed; the
+`brick-tracker/compose.yaml` mirror in this repo is removed (the
+runbook — `brick-tracker/MIGRATION.md` — stays); the
 auto-redeploy risk flagged then (redeployPolicy=always would have applied
 the swap onto an empty volume) did not turn into an unapproved cutover —
 the swap went live through owner-approved redeploys.
@@ -628,8 +635,10 @@ repositories and volumes only):
 2. **Brick policy change + data migration — DONE 2026-12-20:** the
    canonical bind→volume swap merged as Brick-Master-Tracker PR #22
    (`c89178b4`) and the brick Arcane project runs it live (owner-approved
-   redeploys 18:26/18:33 CET); the runbook of record is the
-   Brick-Master-Tracker ops-data skill (`.agents/skills/ops-data/SKILL.md`).
+   redeploys 18:26/18:33 CET); the runbook of record is this repo's
+   [brick-tracker/MIGRATION.md](../brick-tracker/MIGRATION.md) (execution
+   record included); the canonical compose switch is Brick-Master-Tracker
+   PR #22 (`c89178b`, live).
 3. **Backups manual redeploy:** explicit owner-approved Arcane gitops sync +
    zerobyte redeploy/recreate — mounts `/brick-data:ro`, adds the brick
    origin to `WEBHOOK_ALLOWED_ORIGINS`, provisions repository `brick-in-pi`
