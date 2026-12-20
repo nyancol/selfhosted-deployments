@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "repositories": [],
+  "volumes": [
+    {"id": "v", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "V", "backend": "directory",
+     "config": {"backend": "directory", "path": "/data", "readOnly": true}}
+  ]
+}

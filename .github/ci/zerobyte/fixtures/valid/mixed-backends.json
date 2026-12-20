@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "repositories": [
+    {"id": "rest-repo", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "REST", "backend": "rest",
+     "compressionMode": "auto",
+     "config": {"backend": "rest", "url": "http://192.168.1.121:8000",
+                "path": "lgtm-data", "isExistingRepository": false,
+                "username": "env://REST_USER", "password": "env://REST_PASS"}},
+    {"id": "s3-repo", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "S3", "backend": "s3",
+     "delete": false,
+     "config": {"backend": "s3", "endpoint": "https://s3.example.com",
+                "bucket": "backups", "accessKeyId": "env://S3_KEY",
+                "secretAccessKey": "env://S3_SECRET", "insecureTls": false,
+                "uploadLimit": {"enabled": false, "value": 1, "unit": "Mbps"},
+                "downloadLimit": {"enabled": false, "value": 1, "unit": "Mbps"}}},
+    {"id": "local-repo", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "Local", "backend": "local",
+     "config": {"backend": "local", "path": "/var/lib/zerobyte/repositories/local",
+                "isExistingRepository": true}}
+  ],
+  "volumes": [
+    {"id": "dir-vol", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "Data", "backend": "directory",
+     "autoRemount": true,
+     "config": {"backend": "directory", "path": "/lgtm-data", "readOnly": false}},
+    {"id": "smb-vol", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "NAS", "backend": "smb",
+     "config": {"backend": "smb", "server": "nas.local", "share": "backups",
+                "username": "backup-user", "password": "env://SMB_PASS",
+                "vers": "3.0", "port": 445, "mapToContainerUidGid": false}},
+    {"sourceKind": "filesystem", "id": "fs-vol", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "FS",
+     "agentId": "agent-1", "trustedRootId": "local-filesystem", "relativePath": "mnt/data"}
+  ]
+}

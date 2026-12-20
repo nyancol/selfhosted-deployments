@@ -1,0 +1,46 @@
+# Validates the zerobyte declarative provisioning file on every PR that touches
+# the Backups stack, and on pushes to main (covers validator/test changes that
+# land on main without a provisioning change).
+#
+# Read-only by construction: no secrets, no OpenBao, no Arcane, no deploy. It
+# runs on a GitHub-hosted runner on purpose — the self-hosted homelab runner is
+# reserved for the deploy workflow, which needs network access to OpenBao.
+name: Zerobyte provisioning validation
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "Backups/**"
+      - ".github/ci/zerobyte/**"
+      - ".github/workflows/zerobyte-provisioning-validate.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Backups/**"
+      - ".github/ci/zerobyte/**"
+      - ".github/workflows/zerobyte-provisioning-validate.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zerobyte-provisioning-validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate provisioning.json (zerobyte v0.46.0 schema)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate provisioning.json against the pinned zerobyte schema
+        run: |
+          python3 .github/ci/zerobyte/validate_provisioning.py \
+            --file Backups/provisioning.json \
+            --compose Backups/compose.yaml
+
+      - name: Unit tests (validator + mocked deploy/verify)
+        run: python3 .github/ci/zerobyte/test_provisioning.py

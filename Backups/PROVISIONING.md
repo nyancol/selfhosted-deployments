@@ -5,6 +5,9 @@ via `PROVISIONING_PATH=/config/provisioning.json` in `compose.yaml`. Reference:
 <https://zerobyte.app/docs/guides/provisioning> (schema version 1, zerobyte
 v0.46.0).
 
+CI/CD: how this file is validated and applied to production is documented in
+[`DEPLOY.md`](DEPLOY.md) (`.github/workflows/zerobyte-provisioning-*.yml`).
+
 ## What the file can manage
 
 - Schema v1 provisions **repositories and volumes only**. Backup jobs,

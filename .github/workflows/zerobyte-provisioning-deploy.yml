@@ -1,0 +1,117 @@
+# Applies the merged zerobyte provisioning file to production.
+#
+# Trigger: push/merge to main that changes Backups/provisioning.json (and
+# manual workflow_dispatch). The run deploys EXACTLY the merged commit:
+# Arcane gitops sync (pulls branch head = this commit) -> wait until the sync
+# commit matches -> recreate the zerobyte project (startup re-reads the
+# provisioning file; upstream has no live reload) -> verify.
+#
+# Serialization: one run at a time, never cancelled, so two merges apply in
+# order (or the older run exits as "superseded" and lets the newer one win).
+#
+# Credentials: no repo secrets. The job proves its identity with a GitHub
+# OIDC JWT (id-token: write + the `production` environment) and exchanges it
+# at OpenBao (auth/github, role selfhosted-deployments-deploy, homelab-only
+# http://openbao:8200). The token grants read on secret/data/arcane only; the
+# Arcane API key lives in step-local shell variables, is never logged, and the
+# OpenBao token is revoked immediately after the fetch.
+#
+# One-time owner setup (not done by this workflow): see Backups/DEPLOY.md —
+# register the self-hosted runner for this repo, create the `production`
+# environment, and apply OpenBao/openbao/apps/selfhosted-deployments-cicd/.
+name: Zerobyte provisioning deploy
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Backups/provisioning.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zerobyte-provisioning-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Sync + recreate zerobyte, verify
+    # Only the merged state of main may deploy (guards workflow_dispatch).
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted]
+    # 1:1 with OpenBao auth/github/role/selfhosted-deployments-deploy
+    # (bound claim: environment).
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC JWT for OpenBao federation (auth/github)
+    env:
+      # Arcane ids are stable, not secrets; discover them via
+      # GET /api/agents/0/gitops-syncs and /api/environments/0/projects (v2)
+      # or GET /api/agents/0/gitops/syncs and /api/agents/0/projects (v3).
+      ARCANE_SYNC_ID: "22dede6a-b271-4f27-a422-fc5664c7f876"
+      ARCANE_PROJECT_ID: "08b7886a-3afe-4db1-a4f2-e2aac01b11f9"
+      # Read-only, unauthenticated health check of the public zerobyte entry.
+      ZEROBYTE_URL: "https://backup.patates.club"
+    steps:
+      - name: Checkout merged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate provisioning.json before deploy
+        run: |
+          python3 .github/ci/zerobyte/validate_provisioning.py \
+            --file Backups/provisioning.json \
+            --compose Backups/compose.yaml
+
+      - name: Skip if already superseded by a newer merge
+        id: supersede
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git ls-remote https://github.com/nyancol/selfhosted-deployments.git refs/heads/main | cut -f1)"
+          if [ "$HEAD_SHA" != "$GITHUB_SHA" ]; then
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::main already moved to $HEAD_SHA; this run exits and the queued run for that commit deploys."
+          else
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Fetch-and-deploy share one step so the Arcane API key exists only in
+      # this step's process environment; it is never written to disk or to a
+      # step output, and the OpenBao token is revoked right after use.
+      - name: Fetch Arcane credential from OpenBao (OIDC) and deploy
+        if: steps.supersede.outputs.superseded != 'true'
+        env:
+          BAO_ADDR: http://openbao:8200 # openbao_default docker network (homelab)
+          ROLE: selfhosted-deployments-deploy
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?id-token: write not granted or not running on Actions}"
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?id-token: write not granted or not running on Actions}"
+          OIDC_RESP="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=openbao")" \
+            || { echo "::error::Failed to mint GitHub OIDC JWT (id-token permission / environment)." >&2; exit 1; }
+          JWT="$(printf '%s' "$OIDC_RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["value"])')"
+          LOGIN_RESP="$(curl -fsS -X POST "$BAO_ADDR/v1/auth/github/login" \
+            -d "{\"role\":\"$ROLE\",\"jwt\":\"$JWT\"}")" \
+            || { echo "::error::OpenBao login failed (role $ROLE). Is the runner on the openbao_default network and the openbao container up?" >&2; exit 1; }
+          BAO_TOKEN="$(printf '%s' "$LOGIN_RESP" | python3 -c 'import sys,json; print(json.load(sys.stdin)["auth"]["client_token"])')"
+          unset JWT OIDC_RESP LOGIN_RESP
+          ARCANE_SECRET="$(curl -fsS -H "X-Vault-Token: $BAO_TOKEN" "$BAO_ADDR/v1/secret/data/arcane")"
+          curl -fsS -o /dev/null -X POST -H "X-Vault-Token: $BAO_TOKEN" \
+            "$BAO_ADDR/v1/auth/token/revoke-self" || true
+          unset BAO_TOKEN
+          ARCANE_HOST="$(printf '%s' "$ARCANE_SECRET" | python3 -c 'import sys,json; print(json.load(sys.stdin)["data"]["metadata"]["custom_metadata"]["host"])')"
+          export ARCANE_API_KEY="$(printf '%s' "$ARCANE_SECRET" | python3 -c 'import sys,json; print(json.load(sys.stdin)["data"]["data"]["api_key"])')"
+          unset ARCANE_SECRET
+          python3 .github/ci/zerobyte/deploy_provisioning.py \
+            --host "https://$ARCANE_HOST" \
+            --sync-id "$ARCANE_SYNC_ID" \
+            --project-id "$ARCANE_PROJECT_ID" \
+            --expected-commit "$GITHUB_SHA" \
+            --zerobyte-url "$ZEROBYTE_URL"

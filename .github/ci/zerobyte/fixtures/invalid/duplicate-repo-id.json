@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "repositories": [
+    {"id": "dup", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "A", "backend": "rest",
+     "config": {"backend": "rest", "url": "http://r:8000"}},
+    {"id": "dup", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "B", "backend": "rest",
+     "config": {"backend": "rest", "url": "http://r:8000"}}
+  ],
+  "volumes": []
+}

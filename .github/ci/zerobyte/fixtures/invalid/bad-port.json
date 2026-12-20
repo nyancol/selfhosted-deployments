@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "repositories": [
+    {"id": "x", "organizationId": "019cce20-95f9-7000-b5e6-7782bc19f6b8", "name": "X", "backend": "sftp",
+     "config": {"backend": "sftp", "host": "h", "user": "u", "path": "/p",
+                "privateKey": "file://k", "port": 70000}}
+  ],
+  "volumes": []
+}
