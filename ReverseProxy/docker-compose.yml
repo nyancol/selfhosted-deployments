@@ -32,10 +32,12 @@ services:
       - ./cloudflared:/etc/cloudflared
 
   pocket-id:
-    # Pinned 2026-12-13: floating v2 silently rolled us back from v3.0.0 on
-    # recreate and crash-looped the IDP (v3 migrated the DB to goose). Upgrade
-    # deliberately, not via tag drift.
-    image: ghcr.io/pocket-id/pocket-id:v3.0.0
+    # Always pinned explicitly: floating v2 silently rolled us back from v3.0.0
+    # on recreate and crash-looped the IDP (v3 migrated the DB to goose).
+    # Upgrade deliberately, not via tag drift.
+    # v3.1.0 pinned 2026-12-20 (v3.1.0 published 2026-12-13; v3.2.0 skipped:
+    # published 2026-12-16, under the one-week minimum age).
+    image: ghcr.io/pocket-id/pocket-id:v3.1.0
     restart: unless-stopped
     env_file: .env
     # v3 runs as 65532 by default and no longer chowns the data folder; keep
