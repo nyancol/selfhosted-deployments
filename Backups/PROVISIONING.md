@@ -44,37 +44,59 @@ to preserve:
 - the vaultwarden repository config carries explicit
   `uploadLimit`/`downloadLimit` objects with `enabled: false`.
 
-## Secret Santa entries (PROPOSAL-ONLY; apply gated on explicit owner redeploy)
+## Secret Santa entries (merged desired state; apply still gated on explicit owner redeploy)
 
-The santa entries in `provisioning.json` are a **proposal**: current
-production approval is LGTM-only. The entries stay visible here as proposed
-desired state.
+The santa entries in `provisioning.json` are now **merged desired state on
+main** (PR #10, merge commit
+`3246959f0fd6b447988ae209736902f074791946`, merged 2026-12-20T00:47:49Z).
+Production approval is still LGTM-only: the merged state has NOT been applied
+to the running zerobyte — no santa repository, volume, backup job, schedule
+or webhook exists there yet, and no snapshot or rehearsal has run. Apply
+happens only via the explicit owner step below.
 
-### Live-policy status: merge syncs files automatically; apply requires a manual redeploy
+### Live-policy status: merged state file-syncs automatically; apply requires a manual redeploy
 
-Live policy verified by coordinator reads:
+How the merge was made safe (verified by coordinator reads before merging):
+at 2026-12-20T00:40Z the **Backup** gitops sync (id
+`22dede6a-b271-4f27-a422-fc5664c7f876`, project
+`08b7886a-3afe-4db1-a4f2-e2aac01b11f9`) still had
+`redeployPolicy=running` — with autoSync on, a merge could then have been
+auto-redeployed (an automatic apply the owner had not approved; the PR was
+blocked). At 2026-12-20T00:42Z the coordinator changed ONLY `redeployPolicy`
+from `running` to `never` and verified the rest unchanged (`autoSync=true`,
+`syncInterval=5`, `redeployAfterSync=false`, `pullImageAfterSync=false`,
+branch `main`, `lastSyncCommit=462863c…`, zero core-setting mismatches,
+project running; no sync or redeploy was triggered). PR #10 then merged as
+`3246959f0fd6b447988ae209736902f074791946` at 2026-12-20T00:47:49Z.
 
-- Read 2026-12-20T00:40Z (`GET /api/agents/0/gitops/syncs`): the **Backup**
-  sync (id `22dede6a-b271-4f27-a422-fc5664c7f876`, project
-  `08b7886a-3afe-4db1-a4f2-e2aac01b11f9`) had `autoSync=true`,
-  `syncInterval=5`, `redeployPolicy=running`, `redeployAfterSync=false`,
-  `pullImageAfterSync=false`, branch `main`,
-  `lastSyncCommit=462863c1b4be94c22665c18f5c95a1e71ecf1279` — with
-  `redeployPolicy=running`, a merge could have been auto-redeployed (an
-  automatic apply the owner had not approved; the PR was blocked).
-- Owner chose **disable auto-redeploy first**: at 2026-12-20T00:42Z the
-  coordinator changed ONLY `redeployPolicy` from `running` to `never` and
-  verified the rest unchanged (`autoSync=true`, `syncInterval=5`,
-  `redeployAfterSync=false`, `pullImageAfterSync=false`, branch `main`,
-  `lastSyncCommit=462863c…`, zero core-setting mismatches, project running;
-  no sync or redeploy was triggered).
+Post-merge state, re-read read-only from Arcane before this doc edit
+(2026-12-20T00:53Z, after the merge's automatic file sync fired):
 
-Therefore: **merging this PR still lets the next automatic sync update the
-Backups project files, but provisioning cannot apply until an explicit
-owner manual redeploy while `redeployPolicy` remains `never`.** Automatic
-apply-on-merge is no longer possible under this policy; if the policy is
-ever changed back (or to any auto-redeploy mode), the merge-is-gated
-warning returns and the PR must be re-blocked.
+- Sync: the 5-minute auto sync ran at 2026-12-20T00:52:34Z and moved
+  `lastSyncCommit` to `3246959f0fd6b447988ae209736902f074791946`
+  (`lastSyncStatus=success`) — the merged desired state (compose + file +
+  doc) is now in the project files, automatically. Policy re-read unchanged:
+  `redeployPolicy=never`, `autoSync=true`, `syncInterval=5`,
+  `redeployAfterSync=false`, `pullImageAfterSync=false`, branch `main`.
+- Runtime: project `backup` `status=running`; live container `zerobyte`
+  (`a056d12ec0879666419fafde7595a73ddb8cb0b58de4ea86170cb6d845febf7f`,
+  created 2026-12-19T18:51:26Z, "Up 6 hours") — the merge and the file sync
+  caused no recreate. Direct container inspect: its env has
+  `PROVISIONING_PATH` but neither `WEBHOOK_ALLOWED_ORIGINS` nor
+  `WEBHOOK_TIMEOUT`, and its mounts have no `/santa-data` — the merged
+  santa entries are NOT applied. (The project runtime's parsed
+  `serviceConfig` does list the santa mount and webhook env now — that is
+  the desired compose state from the synced files, not the running
+  container.)
+
+Therefore: **the merged desired state is now in the Backups project files
+(auto sync completed at 2026-12-20T00:52:34Z), but provisioning cannot
+apply until an explicit owner manual redeploy while `redeployPolicy`
+remains `never`.**
+Automatic apply-on-merge is no longer possible under this policy; if the
+policy is ever changed back (or to any auto-redeploy mode), the
+apply-is-gated warning returns and further merges of provisioning changes
+must be re-gated the same way.
 
 ### The owner-apply step
 
@@ -104,9 +126,11 @@ Notes:
 ### App-consistent snapshot — contract set, apply + secret staging pending
 
 The santa operator has fixed the webhook integration contract; the endpoint
-itself ships in the app PR (not yet open). What this PR already carries:
+itself ships in the app PR (not yet open). What the merged provisioning
+state already carries:
 
-- zerobyte env (compose, proposal-only): `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000`
+- zerobyte env (compose, merged desired state — not yet in the running
+  container): `WEBHOOK_ALLOWED_ORIGINS=http://santa:3000`
   and `WEBHOOK_TIMEOUT=60`. The origin is the santa container itself — both
   stacks are on `caddy_public` (verified reachable from zerobyte read-only),
   so no shared-network or `extra_hosts` change is needed. The public Caddy
