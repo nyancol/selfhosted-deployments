@@ -23,8 +23,6 @@ ingress:
     service: http://caddy:8085
   - hostname: brique.patates.club
     service: http://caddy:8090
-  - hostname: timeline.patates.club
-    service: http://caddy:8087
   - hostname: places-staging.patates.club
     service: http://caddy:8092
   - hostname: places.patates.club
