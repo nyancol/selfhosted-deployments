@@ -1,0 +1,78 @@
+// ============================================================================
+// Immich log shipping into the LGTM stack (Lgtm/).
+//
+// Immich writes structured JSON logs to stdout (IMMICH_LOG_FORMAT=json in
+// Immich/compose.yaml) but cannot export them over OTLP itself. This shipper
+// tails this stack's containers via the host Docker socket (read-only mount)
+// and pushes to the LGTM Loki's native API over the shared `telemetry`
+// network (http://lgtm:3100/loki/api/v1/push) — the same network the metrics
+// scrape and OTLP traces use; no host-published ports anywhere in this path.
+//
+// Scoping: only containers whose compose service label starts with
+// "immich-" are followed (discovery.relabel below), so unrelated containers
+// sharing the socket are never read. JSON "level"/"context" fields
+// (docs.immich.app/features/monitoring) are promoted to labels for cheap
+// filtering; non-JSON lines (docker runtime notices, the machine-learning
+// container's console logs) pass through unlabelled.
+// ============================================================================
+discovery.docker "immich" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "30s"
+}
+
+discovery.relabel "immich" {
+  targets = discovery.docker.immich.targets
+
+  // Follow only this compose stack's containers.
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "immich-.*"
+    action        = "keep"
+  }
+
+  // Human-readable labels (docker reports container names with a leading "/").
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "compose_service"
+  }
+}
+
+loki.process "immich" {
+  stage.json {
+    expressions = {
+      level   = "level",
+      context = "context",
+    }
+  }
+
+  stage.labels {
+    values = {
+      level   = "",
+      context = "",
+    }
+  }
+
+  forward_to = [loki.write.lgtm.receiver]
+}
+
+loki.source.docker "immich" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.immich.output
+  labels     = {
+    "job"                         = "immich",
+    "deployment_environment_name" = "production",
+  }
+  forward_to = [loki.process.immich.receiver]
+}
+
+loki.write "lgtm" {
+  endpoint {
+    url = "http://lgtm:3100/loki/api/v1/push"
+  }
+}

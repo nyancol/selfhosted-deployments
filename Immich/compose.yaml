@@ -1,3 +1,21 @@
+# Immich photo/video backup — https://immich.app
+#
+# Telemetry into the LGTM stack (Lgtm/), see
+# https://docs.immich.app/features/monitoring — all flows use the shared
+# external `telemetry` docker network; none of Immich's telemetry ports are
+# published on the host:
+# - Metrics: the LGTM Prometheus scrapes the immich-server container's
+#   internal endpoints immich-server:8081 (api/host) and :8082
+#   (io/repo/job) — enabled by IMMICH_TELEMETRY_INCLUDE=all; scrape jobs in
+#   Lgtm/prometheus.yaml.
+# - Traces: the api/microservices workers export OTLP/HTTP to
+#   http://lgtm:4318 (the SDKs read the standard OTEL_* variables; setting
+#   them requires IMMICH_TELEMETRY_INCLUDE to be non-empty).
+# - Logs: IMMICH_LOG_FORMAT=json gives structured stdout logs; the
+#   immich-logs sidecar (grafana/alloy) tails this stack's containers via
+#   the Docker socket (read-only, scoped to compose service labels starting
+#   with "immich-") and pushes to the LGTM Loki (see alloy/config.alloy).
+# ---------------------------------------------------------------------------
 services:
   immich-server:
     container_name: immich_server
@@ -11,17 +29,56 @@ services:
       - /etc/localtime:/etc/localtime:ro
     env_file:
       - .env
+    environment:
+      # --- Telemetry (LGTM stack) — not secrets; kept here so an Arcane
+      # sync/redeploy applies them without a live .env edit. Docs:
+      # https://docs.immich.app/features/monitoring and
+      # https://docs.immich.app/install/environment-variables (#Prometheus, #General).
+      # Metrics groups exposed on the container-internal endpoints :8081 (api)
+      # and :8082 (microservices); also the switch for OTLP trace export below.
+      IMMICH_TELEMETRY_INCLUDE: all
+      # Structured logs for the LGTM Loki (shipped by the immich-logs sidecar).
+      IMMICH_LOG_FORMAT: json
+      # OTLP/HTTP traces to the LGTM collector over the shared `telemetry`
+      # network. http/protobuf is the SDK's default protocol, stated explicitly
+      # so the endpoint choice cannot silently mismatch it.
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://lgtm:4318"
+      OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf"
+      # Overrides the SDK's hardcoded service.name=immich resource; the
+      # deployment.environment.name attribute is what the Lgtm header documents.
+      OTEL_SERVICE_NAME: immich-server
+      OTEL_RESOURCE_ATTRIBUTES: "deployment.environment.name=production"
     ports:
       - '2283:2283'
     networks:
       - caddy_public
       - caddy_internal
+      - telemetry
     depends_on:
       - redis
       - database
     restart: always
     healthcheck:
       disable: false
+
+  # Structured-log shipping into the LGTM Loki — see alloy/config.alloy and
+  # the header note above. Needs the host Docker socket (read-only) to tail
+  # only this stack's containers; pushes over the shared `telemetry` network.
+  immich-logs:
+    container_name: immich_logs
+    image: grafana/alloy:v1.23.0
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+    networks:
+      - telemetry
+    restart: always
 
   immich-machine-learning:
     container_name: immich_machine_learning
@@ -66,6 +123,7 @@ services:
 volumes:
   model-cache:
   server-cache:
+  alloy-data:
 
 networks:
   caddy_public:
@@ -74,3 +132,8 @@ networks:
     external: true
   caddy_internal:
     driver: bridge
+  telemetry:
+    # Shared observability network owned by the Lgtm project (pinned name,
+    # see Lgtm/compose.yaml); apps reference it as external: true.
+    external: true
+    name: "telemetry"

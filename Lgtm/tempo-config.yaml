@@ -1,0 +1,83 @@
+---
+# Tempo configuration for the lgtm container (mounted over the image's built-in
+# /otel-lgtm/tempo-config.yaml by Lgtm/compose.yaml; the container runs Tempo
+# with --config.expand-env=true so ${LGTM_TELEMETRY_RETENTION} below is
+# expanded from the container env at startup).
+#
+# The server/distributor/memberlist/query_frontend/querier/storage/
+# metrics_generator/overrides sections are verbatim from grafana/otel-lgtm
+# 0.44.0 (https://github.com/grafana/docker-otel-lgtm/blob/v0.44.0/docker/tempo-config.yaml);
+# the compaction additions below are this repo's: trace retention, driven by
+# the single LGTM_TELEMETRY_RETENTION knob (Lgtm/.env, default 336h = 2 weeks).
+# Tempo 3.x replaced the old top-level compactor with a backend-scheduler +
+# backend-worker pair (both run in the single-binary target this image uses):
+# the scheduler emits a retention job per tenant every hour and the worker
+# deletes blocks older than block_retention. The value must be h-based (the
+# worker's compaction block is a plain Go duration — no d/w suffixes), which
+# keeps it valid for Loki's retention_period and Prometheus's CLI flag too.
+#
+# When bumping the grafana/otel-lgtm image, re-diff the verbatim sections
+# against the new image's bundled docker/tempo-config.yaml and port over
+# anything upstream changed.
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 9096
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "127.0.0.1:4417"
+        http:
+          endpoint: "127.0.0.1:4418"
+
+memberlist:
+  bind_addr: [127.0.0.1]
+  bind_port: 7947
+
+query_frontend:
+  query_end_cutoff: 5s
+  search:
+    query_backend_after: 1m
+
+querier:
+  frontend_worker:
+    frontend_address: 127.0.0.1:9096
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /data/tempo/wal
+    local:
+      path: /data/tempo/blocks
+    blocklist_poll: 5s
+
+metrics_generator:
+  processor:
+    span_metrics:
+      dimensions:
+        - service_name
+        - operation
+        - status_code
+  storage:
+    path: /data/tempo/generator/wal
+    remote_write:
+      - url: http://127.0.0.1:9090/api/v1/write
+        send_exemplars: true
+
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [service-graphs, span-metrics]
+    # Per-tenant retention override (wins over the worker default when set).
+    compaction:
+      block_retention: ${LGTM_TELEMETRY_RETENTION}
+
+# The backend worker executes the scheduler's hourly retention jobs; its
+# compaction block holds the base retention window (plain Go duration — h
+# notation required).
+backend_worker:
+  compaction:
+    block_retention: ${LGTM_TELEMETRY_RETENTION}

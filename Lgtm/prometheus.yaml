@@ -1,0 +1,72 @@
+---
+# Prometheus configuration for the lgtm container (mounted over the image's
+# built-in /otel-lgtm/prometheus.yaml by Lgtm/compose.yaml).
+#
+# The global/otlp/storage sections are verbatim from grafana/otel-lgtm 0.44.0
+# (https://github.com/grafana/docker-otel-lgtm/blob/v0.44.0/docker/prometheus.yaml);
+# the scrape_configs section below is this repo's addition: Immich's metrics
+# endpoints over the shared `telemetry` docker network. Immich exposes them
+# internally only (never host-published), see Immich/compose.yaml:
+#   - immich-server:8081  (IMMICH_API_METRICS_PORT — api/host metric groups)
+#   - immich-server:8082  (IMMICH_MICROSERVICES_METRICS_PORT — io/repo/job groups)
+#
+# Retention is NOT configured here on purpose: Prometheus cannot expand env
+# vars in config files, so the shared LGTM_TELEMETRY_RETENTION knob rides the
+# CLI flag instead (PROMETHEUS_EXTRA_ARGS=--storage.tsdb.retention.time=... in
+# Lgtm/compose.yaml; the flag is marked deprecated in v3.17 in favor of the
+# storage.tsdb.retention.time field below, but that field cannot be
+# parametrized — if a future otel-lgtm bump drops the flag, bake a literal
+# value into storage.tsdb here and drop the knob from the header docs).
+#
+# When bumping the grafana/otel-lgtm image, re-diff the global/otlp/storage
+# sections against the new image's bundled docker/prometheus.yaml and port
+# over anything upstream changed.
+global:
+  scrape_native_histograms: true
+otlp:
+  keep_identifying_resource_attributes: true
+  # Recommended attributes to be promoted to labels.
+  promote_resource_attributes:
+    - service.instance.id
+    - service.name
+    - service.namespace
+    - service.version
+    - cloud.availability_zone
+    - cloud.region
+    - container.name
+    - deployment.environment # backward compatibility
+    - deployment.environment.name
+    - k8s.cluster.name
+    - k8s.container.name
+    - k8s.cronjob.name
+    - k8s.daemonset.name
+    - k8s.deployment.name
+    - k8s.job.name
+    - k8s.namespace.name
+    - k8s.node.name
+    - k8s.pod.name
+    - k8s.replicaset.name
+    - k8s.statefulset.name
+    - host.name
+    - postgresql.database.name
+    - postgresql.schema.name
+    - postgresql.table.name
+    - postgresql.index.name
+    - database # used by otelcol/receiver/mongodb
+    - kafka.cluster.alias
+storage:
+  tsdb:
+    # A 10min time window is enough because it can easily absorb retries and network delays.
+    out_of_order_time_window: 10m
+
+scrape_configs:
+  # Immich api worker metrics (endpoint calls, response times, host stats).
+  - job_name: immich-api
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["immich-server:8081"]
+  # Immich microservices worker metrics (db queries, image processing, jobs).
+  - job_name: immich-microservices
+    scrape_interval: 30s
+    static_configs:
+      - targets: ["immich-server:8082"]

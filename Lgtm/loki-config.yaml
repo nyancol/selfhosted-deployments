@@ -1,0 +1,76 @@
+---
+# Loki configuration for the lgtm container (mounted over the image's built-in
+# /otel-lgtm/loki-config.yaml by Lgtm/compose.yaml; the container runs Loki
+# with --config.expand-env=true so ${LGTM_TELEMETRY_RETENTION} below is
+# expanded from the container env at startup).
+#
+# The server/common/schema/ruler/pattern_ingester/ingester/frontend/
+# query_scheduler sections are verbatim from grafana/otel-lgtm 0.44.0
+# (https://github.com/grafana/docker-otel-lgtm/blob/v0.44.0/docker/loki-config.yaml);
+# limits_config/compactor below are this repo's addition: log retention, driven
+# by the single LGTM_TELEMETRY_RETENTION knob (Lgtm/.env, default 336h = 2
+# weeks). retention_period alone does NOT delete anything — the compactor with
+# retention_enabled (and its delete_request_store, mandatory since Loki 2.9)
+# is what actually removes expired data.
+#
+# When bumping the grafana/otel-lgtm image, re-diff the verbatim sections
+# against the new image's bundled docker/loki-config.yaml and port over
+# anything upstream changed.
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /data/loki
+  storage:
+    filesystem:
+      chunks_directory: /data/loki/chunks
+      rules_directory: /data/loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2020-10-24
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+ruler:
+  alertmanager_url: http://127.0.0.1:9093
+
+pattern_ingester:
+  lifecycler:
+    min_ready_duration: 1s
+
+ingester:
+  lifecycler:
+    min_ready_duration: 1s
+
+frontend:
+  scheduler_dns_lookup_period: 1s
+  address: 127.0.0.1
+
+query_scheduler:
+  use_scheduler_ring: false
+
+limits_config:
+  # Log retention window; ${LGTM_TELEMETRY_RETENTION} comes from the container
+  # env (compose, default 336h). Must be a duration accepted by Loki (h notation
+  # keeps it valid here, for Tempo and for Prometheus's CLI flag alike).
+  retention_period: ${LGTM_TELEMETRY_RETENTION}
+
+compactor:
+  # Deletion state lives under the persistent /data volume like everything else.
+  working_directory: /data/loki/compactor
+  retention_enabled: true
+  # Required when retention_enabled is true (Loki >= 2.9); filesystem matches
+  # this single-node setup's common.storage.
+  delete_request_store: filesystem
