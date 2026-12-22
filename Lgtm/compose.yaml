@@ -18,8 +18,19 @@
 #   container port: lgtm:3000 (nothing inside the container network serves
 #   3001; targeting it caused 502s before the 2026-12-19 ReverseProxy fix).
 # - OTLP for containers on the shared `telemetry` network: http://lgtm:4318
+#   (the 127.0.0.1:4318 host binding below stays: it is how host-run dev
+#   instances export; cross-container OTLP never touches it)
 # - OTLP for host-run dev instances: http://127.0.0.1:4318 (loopback only —
 #   never publish 4317/4318 beyond loopback or route them through Caddy)
+# - Metrics for apps without OTLP metric export (Immich): the bundled
+#   Prometheus scrapes their internal endpoints over `telemetry`, driven by
+#   prometheus.yaml (mounted below at the image's /otel-lgtm/prometheus.yaml
+#   path — keep it in sync with the image's bundled config when bumping the
+#   grafana/otel-lgtm image).
+# - Logs for apps that cannot export OTLP logs themselves (Immich): the app
+#   runs its own log shipper (see Immich/immich-logs, grafana/alloy) and
+#   pushes to Loki's native API at http://lgtm:3100/loki/api/v1/push over
+#   `telemetry` (container port only; nothing log-related is host-published).
 # ============================================================================
 name: lgtm
 services:
@@ -35,6 +46,7 @@ services:
       - "3001:3000"
     volumes:
       - lgtm-data:/data
+      - ./prometheus.yaml:/otel-lgtm/prometheus.yaml:ro
     networks:
       - telemetry
       - caddy_public
