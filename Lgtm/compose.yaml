@@ -31,6 +31,17 @@
 #   runs its own log shipper (see Immich/immich-logs, grafana/alloy) and
 #   pushes to Loki's native API at http://lgtm:3100/loki/api/v1/push over
 #   `telemetry` (container port only; nothing log-related is host-published).
+# - Retention for all three stores is one knob: LGTM_TELEMETRY_RETENTION in
+#   .env (default 336h = 2 weeks). Mechanics differ per store: Prometheus via
+#   the PROMETHEUS_EXTRA_ARGS CLI flag (config-file retention can't be
+#   env-expanded); Loki via limits_config.retention_period + the compactor
+#   (retention_enabled + delete_request_store — retention_period alone never
+#   deletes); Tempo via backend_worker compaction block_retention plus the
+#   overrides default (tempo 3.x runs retention as scheduler jobs, hourly, and
+#   has no top-level compactor block anymore). All three consume the knob from
+#   the mounted configs below or the container env; keep the mounted
+#   loki-config.yaml/tempo-config.yaml in sync with the image's bundled
+#   configs when bumping the grafana/otel-lgtm image (see their headers).
 # ============================================================================
 name: lgtm
 services:
@@ -41,12 +52,28 @@ services:
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD in Lgtm/.env}
+      # --- Telemetry retention — single knob for all three stores (2 weeks
+      # default; set LGTM_TELEMETRY_RETENTION in Lgtm/.env to change, e.g.
+      # 336h / 720h; h notation required, see .env.sample) ---
+      # - Prometheus: the image's run-prometheus.sh appends PROMETHEUS_EXTRA_ARGS
+      #   to its CLI. The config-file alternative (storage.tsdb.retention.time,
+      #   the non-deprecated way in v3.17) cannot be env-expanded, so the knob
+      #   can only ride the flag.
+      # - Loki/Tempo: run-loki.sh/run-tempo.sh append *_EXTRA_ARGS; the mounted
+      #   loki-config.yaml/tempo-config.yaml hold ${LGTM_TELEMETRY_RETENTION}
+      #   and need --config.expand-env to read it from the container env.
+      LGTM_TELEMETRY_RETENTION: ${LGTM_TELEMETRY_RETENTION:-336h}
+      PROMETHEUS_EXTRA_ARGS: "--storage.tsdb.retention.time=${LGTM_TELEMETRY_RETENTION:-336h}"
+      LOKI_EXTRA_ARGS: "--config.expand-env=true"
+      TEMPO_EXTRA_ARGS: "--config.expand-env=true"
     ports:
       - "127.0.0.1:4318:4318"
       - "3001:3000"
     volumes:
       - lgtm-data:/data
       - ./prometheus.yaml:/otel-lgtm/prometheus.yaml:ro
+      - ./loki-config.yaml:/otel-lgtm/loki-config.yaml:ro
+      - ./tempo-config.yaml:/otel-lgtm/tempo-config.yaml:ro
     networks:
       - telemetry
       - caddy_public

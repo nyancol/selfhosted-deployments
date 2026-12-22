@@ -10,6 +10,14 @@
 #   - immich-server:8081  (IMMICH_API_METRICS_PORT — api/host metric groups)
 #   - immich-server:8082  (IMMICH_MICROSERVICES_METRICS_PORT — io/repo/job groups)
 #
+# Retention is NOT configured here on purpose: Prometheus cannot expand env
+# vars in config files, so the shared LGTM_TELEMETRY_RETENTION knob rides the
+# CLI flag instead (PROMETHEUS_EXTRA_ARGS=--storage.tsdb.retention.time=... in
+# Lgtm/compose.yaml; the flag is marked deprecated in v3.17 in favor of the
+# storage.tsdb.retention.time field below, but that field cannot be
+# parametrized — if a future otel-lgtm bump drops the flag, bake a literal
+# value into storage.tsdb here and drop the knob from the header docs).
+#
 # When bumping the grafana/otel-lgtm image, re-diff the global/otlp/storage
 # sections against the new image's bundled docker/prometheus.yaml and port
 # over anything upstream changed.
